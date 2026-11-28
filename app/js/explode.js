@@ -14,6 +14,7 @@
 import * as THREE from 'three';
 import { icon } from './icons.js';
 import { fmt } from './expr.js';
+import * as W from './wcs.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const el = (tag, attrs = {}, html = '') => {
@@ -27,8 +28,9 @@ const el = (tag, attrs = {}, html = '') => {
   return e;
 };
 const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((x) => x / l); };
-const DIRS = [['+X', [1, 0, 0]], ['−X', [-1, 0, 0]], ['+Y', [0, 1, 0]], ['−Y', [0, -1, 0]], ['+Z', [0, 0, 1]], ['−Z', [0, 0, -1]]];
-const dirName = (d) => DIRS.find(([, v]) => v.every((x, i) => Math.abs(x - d[i]) < 1e-9))?.[0] || `(${d.map((x) => fmt(x)).join(', ')})`;
+// the six directions along the axes as the user calls them (Z up: +Z is RazorCAD's +Y; GitHub issue 25)
+const DIRS = () => [['+X', [1, 0, 0]], ['−X', [-1, 0, 0]], ['+Y', [0, 1, 0]], ['−Y', [0, -1, 0]], ['+Z', [0, 0, 1]], ['−Z', [0, 0, -1]]].map(([l, v]) => [l, W.fromUser(v).map((x) => x + 0)]);
+const dirName = (d) => DIRS().find(([, v]) => v.every((x, i) => Math.abs(x - d[i]) < 1e-9))?.[0] || `(${W.toUser(d).map((x) => fmt(x + 0)).join(', ')})`;
 
 // item id → its offset, from the steps (and a step being made), scaled by t (0 collapsed … 1 exploded).
 // The map's .legs has each item's moves in step order (item id → [[dx, dy, dz]], a move along the same line
@@ -264,7 +266,7 @@ export class ExplodeTool {
     g1.appendChild(list);
     g1.appendChild(el('div', { class: 'pm-label' }, 'Direction'));
     const db = el('div', { class: 's3-planes ex-dirs' });
-    for (const [label, v] of DIRS) {
+    for (const [label, v] of DIRS()) {
       const b = el('button', { class: 's3-plane' + (v.every((x, i) => Math.abs(x - this.dir[i]) < 1e-9) ? ' active' : '') }, label);
       b.onclick = () => { this.dir = v.slice(); this.refresh(); };
       db.appendChild(b);

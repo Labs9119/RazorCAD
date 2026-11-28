@@ -9,6 +9,11 @@
 //   a plain right click stays a right click (the context menu)
 //   Arrow keys ......... rotate 15° (Shift: 90°), Alt+←/→ roll, Ctrl+arrows pan
 //
+// The other mouse scheme (scheme 'middlePan', Settings ▸ Display ▸ Mouse buttons; GitHub issue 26), the mouse alone:
+//   Middle-drag ........ pan
+//   Middle held, left or right held too: rotate
+//   Middle held, a left or right click: zoom while the middle button stays down (drag up and down)
+//
 // A drag rotates (and rolls) about the point under the cursor where it started (`pickPivot`: the model's
 // surface there, or that spot at the model's depth), so a part zoomed in on turns about what is being looked
 // at; `onPivot` shows it while dragging. The arrow keys (and a drag without pickPivot) rotate about
@@ -24,6 +29,7 @@ export class CadControls {
     this.dom = dom;
     this.target = new THREE.Vector3();
     this.leftRotate = true;
+    this.scheme = 'default'; // ('middlePan': the other mouse scheme, above)
     this.minZoom = 1e-9; // (no real limit out: a site layout tens of metres across still fits)
     this.maxZoom = 400;
     this.getPivot = getPivot || (() => this.target);
@@ -138,11 +144,11 @@ export class CadControls {
       this.consumed = false;
       if (e.button === 1) {
         e.preventDefault(); // no browser auto-scroll
-        mode = e.ctrlKey ? 'pan' : e.shiftKey ? 'zoom' : e.altKey ? 'roll' : 'rotate';
+        mode = this.scheme === 'middlePan' ? 'pan' : e.ctrlKey ? 'pan' : e.shiftKey ? 'zoom' : e.altKey ? 'roll' : 'rotate';
       } else if (e.button === 2) mode = e.shiftKey || e.ctrlKey ? 'pan' : 'hold';
       else if (e.button === 0 && this.leftRotate) mode = e.ctrlKey ? 'pan' : 'rotate';
       if (!mode) return;
-      const d = { mode, x: e.clientX, y: e.clientY, id: e.pointerId, started: false, sx: e.clientX, sy: e.clientY };
+      const d = { mode, x: e.clientX, y: e.clientY, id: e.pointerId, started: false, sx: e.clientX, sy: e.clientY, middle: e.button === 1 && this.scheme === 'middlePan' };
       this.drag = d;
       if (mode === 'hold') {
         // the tool wheel: after a moment held still, or at once when the pointer starts to move
@@ -159,6 +165,16 @@ export class CadControls {
     el.addEventListener('pointermove', (e) => {
       const d = this.drag;
       if (!d || e.pointerId !== d.id) return;
+      // (the other scheme: a left or right button pressed or let go while the middle one is down comes as a move with
+      // other buttons: held with it, rotate; pressed and let go without moving, zoom from then on)
+      if (d.middle && e.buttons & 4) {
+        const chord = !!(e.buttons & 3);
+        if (chord && !d.chord) { d.chord = true; d.chordMoved = false; d.started = true; d.x = e.clientX; d.y = e.clientY; d.mode = 'rotate';
+          if (this.pickPivot) { try { d.pivot = this.pickPivot({ clientX: e.clientX, clientY: e.clientY }) || null; } catch { d.pivot = null; } if (d.pivot) this.onPivot(d.pivot); }
+          return; }
+        if (!chord && d.chord) { d.chord = false; if (d.pivot) { this.onPivot(null); d.pivot = null; } d.zooming = !d.chordMoved; d.mode = d.zooming ? 'zoom' : 'pan'; d.x = e.clientX; d.y = e.clientY; d.sx = e.clientX; d.sy = e.clientY; return; }
+        if (d.chord && Math.hypot(e.clientX - d.x, e.clientY - d.y) > 0) d.chordMoved = true;
+      }
       // small threshold so plain clicks still select things
       if (!d.started) {
         if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 4) return;

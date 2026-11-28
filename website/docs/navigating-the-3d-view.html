@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Navigating the 3D View | RazorCAD user manual</title>
-<meta name="description" content="View menu: Front (Ctrl+1), Back (Ctrl+2), Left (Ctrl+3), Right (Ctrl+4), Top (Ctrl+5), Bottom (Ctrl+6), Isometric (Ctrl+7) and Trimetric. Normal To…">
+<meta name="description" content="Mouse only : Settings ▸ Display ▸ Mouse buttons ▸ Mouse only moves the view without the keyboard. Drag with the middle button to pan; hold the middle…">
 <link rel="canonical" href="https://razorcad.com/docs/navigating-the-3d-view">
 <meta name="theme-color" content="#a81616">
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="RazorCAD">
 <meta property="og:url" content="https://razorcad.com/docs/navigating-the-3d-view">
 <meta property="og:title" content="Navigating the 3D View | RazorCAD user manual">
-<meta property="og:description" content="View menu: Front (Ctrl+1), Back (Ctrl+2), Left (Ctrl+3), Right (Ctrl+4), Top (Ctrl+5), Bottom (Ctrl+6), Isometric (Ctrl+7) and Trimetric. Normal To…">
+<meta property="og:description" content="Mouse only : Settings ▸ Display ▸ Mouse buttons ▸ Mouse only moves the view without the keyboard. Drag with the middle button to pan; hold the middle…">
 <meta property="og:image" content="https://razorcad.com/img/social.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/favicon.ico" sizes="any">
@@ -58,12 +58,14 @@
         <h1>Navigating the 3D View</h1>
 <h2 id="mouse-and-keyboard">Mouse and keyboard</h2>
 <div class="table-wrap"><table><thead><tr><th>Action</th><th>Mouse / keys</th></tr></thead><tbody><tr><td>Rotate (free, about the point under the cursor where the drag starts: a red dot shows it)</td><td>Middle-drag, or left-drag on the model outside a sketch</td></tr><tr><td>Pan</td><td><kbd>Shift</kbd> + right-drag, or <kbd>Ctrl</kbd> + middle-drag</td></tr><tr><td>Zoom</td><td>Mouse wheel (toward the cursor), or <kbd>Shift</kbd> + middle-drag</td></tr><tr><td>Roll</td><td><kbd>Alt</kbd> + middle-drag, or <kbd>Alt</kbd> + ← / →</td></tr><tr><td>Rotate in steps</td><td>Arrow keys 15°, <kbd>Shift</kbd> + arrows 90°</td></tr><tr><td>Pan in steps</td><td><kbd>Ctrl</kbd> + arrow keys</td></tr><tr><td>Zoom to fit</td><td><kbd>F</kbd></td></tr><tr><td>Standard views</td><td><kbd>Ctrl+1</kbd> … <kbd>Ctrl+7</kbd></td></tr><tr><td>Normal To</td><td><kbd>Ctrl+8</kbd> (press again to flip to the back side)</td></tr></tbody></table></div>
+<p><strong>Mouse only</strong> : <strong>Settings ▸ Display ▸ Mouse buttons ▸ Mouse only</strong> moves the view without the keyboard. Drag with the middle button to pan; hold the middle button and the left (or right) one too to rotate; hold the middle button, click the left (or right) one, then drag up and down to zoom. The wheel zooms either way, and the left button still selects.</p>
+<p><strong>3D mouse</strong> : <strong>Settings ▸ Display ▸ Use a 3D mouse</strong> turns one on (a SpaceMouse or another 3Dconnexion multi-axis controller). Push the cap sideways or up and down to pan, push it forward or pull it back to zoom, tilt and twist it to turn the view; a button fits the view. <strong>3D mouse speed</strong> sets how fast; <strong>Move the view, not the model</strong> turns every axis the other way. The Windows app finds the device by itself; in a browser (Chrome or Edge) it asks which device to use the first time.</p>
 <h2 id="standard-views">Standard views</h2>
 <p><strong>View</strong> menu: Front (<kbd>Ctrl+1</kbd>), Back (<kbd>Ctrl+2</kbd>), Left (<kbd>Ctrl+3</kbd>), Right (<kbd>Ctrl+4</kbd>), Top (<kbd>Ctrl+5</kbd>), Bottom (<kbd>Ctrl+6</kbd>), Isometric (<kbd>Ctrl+7</kbd>) and Trimetric. <strong>Normal To</strong> (<kbd>Ctrl+8</kbd>) looks straight at the selected face or plane.</p>
 <h2 id="up-axis-y-or-z">Up axis: Y or Z</h2>
 <p>A part can be shown <strong>Y up</strong> (the default) or <strong>Z up</strong>: <strong>View ▸ Up Axis</strong>, right-click <strong>Origin</strong> in the feature tree, or click <strong>Y up</strong> / <strong>Z up</strong> at the right of the status bar. With Z up the <strong>Top plane is XY</strong>, the <strong>Front plane XZ</strong> and the <strong>Right plane YZ</strong>, and Z points up; the tree shows each standard plane's axes beside its name. The choice is kept with the part and used for new parts too.</p>
 <p>Only the names of the axes change: the model stays where it is and no feature moves. The triad, X / Y / Z directions, Move / Copy Bodies, reference point coordinates, Measure, Mass Properties and 3D sketch coordinates all use the part's axes, and so do exported STEP, STL, OBJ and 3MF files: a part shown Z up is written Z up, and a file imported into it is read Z up. The origin and corner triad always show X in red, Y in green and Z in blue: the vertical axis is green with Y up and blue with Z up.</p>
-<p>An <strong>assembly</strong> keeps its own up axis in the same way (View ▸ Up Axis, the status bar, or right-click its <strong>Origin</strong> in the tree; Undo takes it back). Its tree shows the standard planes' axes, and a STEP file exported from an assembly shown Z up is written Z up. A new assembly starts with the up axis used for new parts.</p>
+<p>An <strong>assembly</strong> keeps its own up axis in the same way (View ▸ Up Axis, the status bar, or right-click its <strong>Origin</strong> in the tree; Undo takes it back). Its tree shows the standard planes' axes, and a STEP file exported from an assembly shown Z up is written Z up. A new assembly starts with the up axis used for new parts, and an empty assembly takes the up axis of the first part put into it. With Z up, the directions offered by Exploded View (+X … −Z) and the axes and planes of component patterns and mirrors are the assembly's own, as named: +Z and the Z axis are upright.</p>
 <h2 id="display-styles">Display styles</h2>
 <p><strong>View</strong> menu or the heads-up toolbar: <strong>Shaded With Edges</strong>, <strong>Shaded</strong>, <strong>Hidden Lines Removed</strong> and <strong>Wireframe</strong>.</p>
 <p><strong>Perspective</strong>  (the heads-up toolbar's box button, or View ▸ <strong>Perspective</strong> / <strong>Orthographic</strong>, also in the Display Style list) draws the view in perspective: nearer things look bigger, as a camera sees them. Rotating, panning, zooming (in perspective it moves the view in and out), picking and dragging work as before, and <strong>renders</strong> are taken in perspective too. <strong>Orthographic</strong> (the default) draws without perspective, so parallel edges stay parallel. The choice is kept in your settings for every part and assembly.</p>
@@ -78,7 +80,7 @@
   <footer class="titleblock" aria-label="About this page">
     <div class="tb-cell tb-logo"><img src="/favicon.svg" alt="" width="44" height="44"></div>
     <div class="tb-cell tb-title"><span class="tb-label">Title</span><span class="tb-value tb-big">RazorCAD user manual</span></div>
-    <div class="tb-cell"><span class="tb-label">Rev</span><span class="tb-value">0.21.9-beta</span></div>
+    <div class="tb-cell"><span class="tb-label">Rev</span><span class="tb-value">0.21.10-beta</span></div>
     <div class="tb-cell"><span class="tb-label">Licence</span><span class="tb-value"><a href="https://github.com/Labs9119/RazorCAD/blob/main/LICENSE">GPL-3.0</a></span></div>
     <div class="tb-cell"><span class="tb-label">Source</span><span class="tb-value"><a href="https://github.com/Labs9119/RazorCAD">Labs9119/RazorCAD</a></span></div>
     <div class="tb-cell"><span class="tb-label">Kernel</span><span class="tb-value">OpenCascade</span></div>

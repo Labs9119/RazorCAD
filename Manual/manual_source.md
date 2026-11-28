@@ -343,6 +343,10 @@ Lines, arcs and circles are exact; other curves become fine polylines. The file 
 
 {idx:rotate view}{idx:pan}{idx:zoom}
 
+**Mouse only** {idx:mouse buttons}{idx:navigation, mouse only}: **Settings ▸ Display ▸ Mouse buttons ▸ Mouse only** moves the view without the keyboard. Drag with the middle button to pan; hold the middle button and the left (or right) one too to rotate; hold the middle button, click the left (or right) one, then drag up and down to zoom. The wheel zooms either way, and the left button still selects.
+
+**3D mouse** {idx:3D mouse}{idx:SpaceMouse}: **Settings ▸ Display ▸ Use a 3D mouse** turns one on (a SpaceMouse or another 3Dconnexion multi-axis controller). Push the cap sideways or up and down to pan, push it forward or pull it back to zoom, tilt and twist it to turn the view; a button fits the view. **3D mouse speed** sets how fast; **Move the view, not the model** turns every axis the other way. The Windows app finds the device by itself; in a browser (Chrome or Edge) it asks which device to use the first time.
+
 ## Standard views
 
 **View** menu: Front ([[Ctrl+1]]), Back ([[Ctrl+2]]), Left ([[Ctrl+3]]), Right ([[Ctrl+4]]), Top ([[Ctrl+5]]), Bottom ([[Ctrl+6]]), Isometric ([[Ctrl+7]]) and Trimetric. **Normal To** ([[Ctrl+8]]) looks straight at the selected face or plane. {idx:standard views}{idx:Normal To}
@@ -353,7 +357,7 @@ A part can be shown **Y up** (the default) or **Z up**: **View ▸ Up Axis**, ri
 
 Only the names of the axes change: the model stays where it is and no feature moves. The triad, X / Y / Z directions, Move / Copy Bodies, reference point coordinates, Measure, Mass Properties and 3D sketch coordinates all use the part's axes, and so do exported STEP, STL, OBJ and 3MF files: a part shown Z up is written Z up, and a file imported into it is read Z up. The origin and corner triad always show X in red, Y in green and Z in blue: the vertical axis is green with Y up and blue with Z up.
 
-An **assembly** keeps its own up axis in the same way (View ▸ Up Axis, the status bar, or right-click its **Origin** in the tree; Undo takes it back). Its tree shows the standard planes' axes, and a STEP file exported from an assembly shown Z up is written Z up. A new assembly starts with the up axis used for new parts.
+An **assembly** keeps its own up axis in the same way (View ▸ Up Axis, the status bar, or right-click its **Origin** in the tree; Undo takes it back). Its tree shows the standard planes' axes, and a STEP file exported from an assembly shown Z up is written Z up. A new assembly starts with the up axis used for new parts, and an empty assembly takes the up axis of the first part put into it. With Z up, the directions offered by Exploded View (+X … −Z) and the axes and planes of component patterns and mirrors are the assembly's own, as named: +Z and the Z axis are upright.
 
 ## Display styles
 
@@ -1950,6 +1954,7 @@ The **Assembly** tab of the ribbon holds Insert Components, Standard Parts, Equa
 **Insert Components** lists the parts and assemblies open in other tabs, or **Browse for a Part or Assembly…** takes a .rcad or .rasm file. {idx:Insert Components}
 
 - The first component is **fixed** at the origin; the others are placed beside what is there.
+- **New Part** (Assembly tab, or Insert ▸ New Part) makes a part in place {idx:New Part, in place}{idx:top-down design, new part}: an empty part, fixed at the assembly's origin (its coordinates are the assembly's), opened with the other parts in it as see-through context bodies (see Edit in Context), so you sketch on their faces, project their edges and extrude up to them. Select a flat face of a component first and a sketch starts on it. In an empty assembly the part opens on its own. **Back to the Assembly** on the banner brings it in. For a whole design laid out in one part first, see Bodies to Parts.
 - If the part has configurations, you choose which one to use. Right-click a component later to switch it to another configuration. The same part can be in the assembly several times in different configurations.
 - The assembly keeps a copy of each part, refreshed from its tab or file whenever you come back to the assembly, so edit a part and the assembly follows.
 - Several instances of one part share it: it is built once and drawn once.
@@ -2757,6 +2762,7 @@ A body or part with no material uses 1.00 g/cm³ for mass calculations.
 
 | Date | Software version | Changes |
 |---|---|---|
+| 2026-11-29 | 0.21.10-beta | New Part made in place in an assembly. Mouse-only navigation and 3D mouse support. Z up followed by assemblies' explode and pattern directions, and taken from the first part. A mate's value takes every key typed. A geometry kernel that can't start for want of memory starts again on one thread. |
 | 2026-11-22 | 0.21.9-beta | Convert to Sheet Metal: faces to keep with a thickness of your own, so a size such as an overall height stays; parts with closed corners converted with a radius set stay in one piece. |
 | 2026-11-22 | 0.21.8-beta | Keys of your own for Hide, Show All, Make Transparent, Make Opaque, Isolate and Exit Isolate, in parts and assemblies; components made transparent and isolated. Hide Ribbon. Macros kept as .js files in a folder you choose. |
 | 2026-11-18 | 0.21.7-beta | Timber Works: timber frames from sketches and 3D sketches in the sizes of Australia, New Zealand and the United States, Timber Section, timber materials. Bodies to Parts: linked parts and an assembly from a multi-body master, the master as an envelope, published planes and sketches, Relink. Measure in assemblies. Lofts from model faces. Convert to Sheet Metal with a radius set keeps the flanges in place. Grade 250, Grade 350 and Corten-O steel. |

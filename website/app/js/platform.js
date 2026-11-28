@@ -192,6 +192,9 @@ export const platform = {
   get modelStore() { return desktop || !!webKernel(); },
   // The PC's processor threads and memory (machine.js): { threads, totalMB, freeMB } in the desktop app, else null.
   async systemInfo() { return desktop ? api().system_info() : null; },
+  // A 3D mouse (desktop: spacemouse.py, read on the desktop side): its name once found (null: none), its latest axes
+  async spaceMouseStart() { return desktop ? api().spacemouse_start() : null; },
+  async spaceMouseState() { return desktop ? api().spacemouse_state() : null; },
   async readModelCache(key) { if (!key) return null; if (desktop) return api().read_model_cache(key); try { return await webRead(key); } catch { return null; } },
   async writeModelCache(key, b64) { if (!key) return null; if (desktop) return api().write_model_cache(key, b64); try { return await webWrite(key, b64); } catch { return null; } },
 

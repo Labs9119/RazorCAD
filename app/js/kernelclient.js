@@ -130,8 +130,11 @@ export class KernelClient {
           worker.started = true;
           return r;
         } catch (err) {
-          if (attempt >= START_TRIES || this.disposed || worker !== this.worker) throw err;
+          // (a kernel that never started is reported only once it has failed every try: GitHub issue 22)
+          if (attempt >= START_TRIES || this.disposed || worker !== this.worker) { if (worker === this.worker && !this.disposed) this.onCrash?.(err); throw err; }
           try { worker.terminate(); } catch { /* already gone */ }
+          // (tried again on one thread: the multi-threaded kernel needs more memory, which may not be there)
+          if (this.threads > 1) { console.warn(`The geometry kernel did not start on ${this.threads} threads (${err.message}): trying it on one`); this.threads = 1; }
           await new Promise((r) => setTimeout(r, 500 * attempt));
         }
       }
@@ -165,9 +168,9 @@ export class KernelClient {
       e.preventDefault?.(); // reported below as a kernel crash, not again as a page error
       const err = new Error(`${e.message || 'The geometry kernel stopped'}${e.filename ? ` (${e.filename}:${e.lineno})` : ''}`);
       console.error(`Kernel worker error${worker.started ? '' : ' while starting'}: ${err.message}`);
-      // (one that never started: spawn() tries again or gives up)
+      // (one that never started: spawn() tries again, or gives up and reports it)
       err.fatal = !!worker.started;
-      this.onCrash?.(err);
+      if (worker.started) this.onCrash?.(err);
       this.failAll(worker, err);
       if (worker.started) this.restart(worker); // later requests go to a fresh worker, not one that may be dead
     };

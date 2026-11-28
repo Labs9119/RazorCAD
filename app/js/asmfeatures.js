@@ -163,7 +163,7 @@ export class HoleTool {
     act.appendChild(el('button', { title: 'Close (Esc)', onclick: () => this.close() }, icon('cancel')));
     root.appendChild(act);
     const sel = (opts, value, onchange) => { const s = el('select'); for (const [v, l] of opts) { const o = el('option', { value: v }, esc(l)); if (String(v) === String(value ?? '')) o.selected = true; s.appendChild(o); } s.onchange = () => onchange(s.value); return s; };
-    const num = (key, unit, again = false) => ui.exprInput(f[key], unit, (v) => { f[key] = Number(v); if (again) { this.detect(); this.renderPM(); } }, { min: 0 });
+    const num = (key, unit, again = false) => ui.exprInput(f[key], unit, (v) => { f[key] = Number(v); if (again) { this.detect(); ui.keepFocus(() => this.renderPM()); } }, { min: 0 });
 
     const g0 = ui.pmGroup(root, 'Position', 'af:pos');
     const at = f.at, A = at && h.comp(at.comp);

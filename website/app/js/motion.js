@@ -250,7 +250,7 @@ export class MotionTool {
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = null;
   }
-  changed() { this.frames = null; this.clashes = null; this.firstClash = null; this.stop(); this.restore(); this.host.clash = null; this.host.buildMesh(); this.host.highlight(); this.renderPM(); }
+  changed() { this.frames = null; this.clashes = null; this.firstClash = null; this.stop(); this.restore(); this.host.clash = null; this.host.buildMesh(); this.host.highlight(); this.host.app.ui.keepFocus(() => this.renderPM()); }
   key(e) {
     if (!this.study) return false;
     if (e.key === 'Escape') { this.close(false); return true; }
@@ -330,7 +330,7 @@ export class MotionTool {
     g3.appendChild(el('div', { class: 'pm-hint' }, 'Each driver turns or slides its component by its own amount over the same steps, all at once (two motors, a crank and a slide).'));
     const g2 = ui.pmGroup(root, 'Playback', 'mo:play');
     g2.appendChild(ui.row('Steps', ui.exprInput(st.steps, '', (v) => { st.steps = Math.max(1, Math.min(2000, Math.round(Number(v) || 1))); this.changed(); }, { min: 1 })));
-    g2.appendChild(ui.row('Duration', ui.exprInput(st.duration, 's', (v) => { st.duration = Math.max(0.2, Number(v) || 4); this.stop(); this.renderPM(); }, { min: 0.2 })));
+    g2.appendChild(ui.row('Duration', ui.exprInput(st.duration, 's', (v) => { st.duration = Math.max(0.2, Number(v) || 4); this.stop(); ui.keepFocus(() => this.renderPM()); }, { min: 0.2 })));
     const loop = el('label', {}, `<input type="checkbox" ${st.loop ? 'checked' : ''}> Loop`);
     loop.querySelector('input').onchange = (e) => { st.loop = e.target.checked; };
     g2.appendChild(loop);

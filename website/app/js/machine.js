@@ -38,7 +38,13 @@ export function kernelBudget(m) {
   return Math.max(2, Math.min(16, byCpu, byMem));
 }
 
-export function threadsPerKernel(threads = navigator.hardwareConcurrency || 4, isolated = !!globalThis.crossOriginIsolated, front = false) {
+// freeMB: the memory free (when known): little of it, fewer threads (each thread's kernel needs memory of its own;
+// 5 threads on a PC with 1 GB free stopped the kernel as it started, GitHub issue 22)
+export function threadsPerKernel(threads = navigator.hardwareConcurrency || 4, isolated = !!globalThis.crossOriginIsolated, front = false, freeMB = null) {
+  const n = threadsFor(threads, isolated, front);
+  return freeMB == null ? n : Math.min(n, freeMB < 1024 ? 1 : freeMB < 2048 ? 2 : n);
+}
+function threadsFor(threads, isolated, front) {
   // (the browser version too, where the website serves it cross-origin isolated: website/_headers)
   if (!isolated || typeof SharedArrayBuffer === 'undefined' || threads < 2) return 1;
   // (Kernel Lab: the first part's kernel all the threads but two, at most 22 — it now meshes, reads faces and edges and

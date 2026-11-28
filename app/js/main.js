@@ -35,6 +35,7 @@ import { bodySignature, groupBodies, sameBody } from './bodygroups.js';
 import { BodiesToParts, masterImports } from './bodiestoparts.js';
 import * as D from './drawing.js';
 import { Macros } from './macros.js';
+import { SpaceMouse } from './spacemouse.js';
 import { Plugins } from './plugins.js';
 import { igesToStep } from './igesstep.js';
 import { installA11y, onControl } from './a11y.js';
@@ -116,6 +117,7 @@ class App {
     this.tabKernelMax = 1;
     this.sizeKernels();
     this.macros = new Macros(this); // (Tools ▸ Macros: recording and running them)
+    this.spaceMouse = new SpaceMouse(this); // (a 3D mouse, when Settings ▸ Display ▸ 3D mouse turns it on)
     this.b2p = new BodiesToParts(this); // (linked parts made from this part's bodies, or this part's master)
     this.plugins = new Plugins(this); // (Tools ▸ Plug-ins: tools of the user's own, each with a ribbon tab; started once the preferences are read)
     // the theme changed: the 3D view's and the sketch's lines in its colours
@@ -2359,7 +2361,7 @@ class App {
       this.kernelPool.size = Math.max(1, n - 1);
       this.tabKernelMax = Math.max(1, Math.min(8, Math.ceil(n / 2)));
       this.warmSpareKernel();
-      const tpk = threadsPerKernel(m.threads);
+      const tpk = threadsPerKernel(m.threads, undefined, false, m.freeMB);
       breadcrumb(`Geometry kernels: up to ${n} at once (${m.threads} threads${m.freeMB != null ? `, ${(m.freeMB / 1024).toFixed(1)} GB free` : m.totalMB != null ? `, about ${Math.round(m.totalMB / 1024)} GB` : ''}): ${this.kernelPool.size} for assemblies and drawings, ${this.tabKernelMax} for open parts${tpk > 1 ? `, each with ${tpk} threads` : ', single-threaded'}`);
     } catch { /* keep the defaults */ }
   }
@@ -2392,7 +2394,7 @@ class App {
       if (seq !== this._spareSeq) return;
       this._spareTimer = setTimeout(() => {
         if (this._spareKernel || this.liveKernels().size >= this.tabKernelMax || (this.machine && !memoryFor(this.machine, this.liveKernels().size))) return;
-        this._spareKernel = this.wireKernel(new KernelClient({ fonts: this.kernel.fonts, threads: threadsPerKernel(this.machine?.threads) }));
+        this._spareKernel = this.wireKernel(new KernelClient({ fonts: this.kernel.fonts, threads: threadsPerKernel(this.machine?.threads, undefined, false, this.machine?.freeMB) }));
       }, 300);
     });
   }
@@ -2410,7 +2412,7 @@ class App {
     if (live.size < this.tabKernelMax && (!this.machine || memoryFor(this.machine, live.size))) {
       // (the free memory looked at again for next time)
       machineInfo().then((m) => { this.machine = m; this.warmSpareKernel(); }).catch(() => {});
-      return (tab.kernel = this.wireKernel(new KernelClient({ fonts: this.kernel.fonts, threads: threadsPerKernel(this.machine?.threads) })));
+      return (tab.kernel = this.wireKernel(new KernelClient({ fonts: this.kernel.fonts, threads: threadsPerKernel(this.machine?.threads, undefined, false, this.machine?.freeMB) })));
     }
     const others = this.tabs.filter((t) => t !== tab && t.kernel && !t.kernel.disposed && t.kernel !== this.kernel).sort((a, b) => (a.kernelUsed || 0) - (b.kernelUsed || 0));
     const from = others[0];

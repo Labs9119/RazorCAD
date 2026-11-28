@@ -1780,7 +1780,7 @@ export class UI {
     this.prefs = {};
     this.renderCommandManager();
     // the user's own toolbar layout (and other preferences), once the desktop app answers
-    platform.ready.then(() => platform.getPrefs()).then((p) => { this.prefs = p || {}; setThemePref(this.prefs.theme); if (this.prefs.lang && this.prefs.lang !== 'en') setLanguage(this.prefs.lang); this.applyIconSize(); this.applyRibbon(); this.app.setPerspective?.(!!this.prefs.perspective, true); this.renderCommandManager(); this.app.macros?.load().then(() => this.renderCommandManager()).catch(() => {}); this.app.plugins?.start(); }).catch(() => {});
+    platform.ready.then(() => platform.getPrefs()).then((p) => { this.prefs = p || {}; setThemePref(this.prefs.theme); if (this.prefs.lang && this.prefs.lang !== 'en') setLanguage(this.prefs.lang); this.applyIconSize(); this.applyRibbon(); this.applyMouseScheme(); if (this.prefs.spaceMouse) this.app.spaceMouse?.start().catch(() => {}); this.app.setPerspective?.(!!this.prefs.perspective, true); this.renderCommandManager(); this.app.macros?.load().then(() => this.renderCommandManager()).catch(() => {}); this.app.plugins?.start(); }).catch(() => {});
     // another language: everything drawn again in it
     window.addEventListener('razorcad-lang', () => {
       document.querySelectorAll('#menubar > button[data-menu]').forEach((b) => { b.textContent = tr(b.dataset.menu); });
@@ -1956,6 +1956,30 @@ export class UI {
     const vw = section('3D View');
     vw.appendChild(this.row('Projection', select([['ortho', 'Orthographic'], ['persp', 'Perspective']], a.viewport?.perspective ? 'persp' : 'ortho', (v) => a.setPerspective(v === 'persp'))));
     hint(vw, 'For every part and assembly (View ▸ Perspective). Renders use it too.');
+    vw.appendChild(this.row('Mouse buttons', select([['default', 'Middle rotates (Ctrl pans, Shift zooms)'], ['middlePan', 'Mouse only: middle pans, middle + left or right rotates']], this.prefs?.mouseScheme || 'default', (v) => { setPref('mouseScheme', v, 'default'); this.applyMouseScheme(); })));
+    // (a 3D mouse: GitHub issue 24)
+    {
+      const sm = a.spaceMouse, state = el('span', { class: 'pm-hint', 'data-space-mouse': '' });
+      const show = () => { state.textContent = sm?.name ? ` ${sm.name}` : this.prefs?.spaceMouse ? ' (none found)' : ''; };
+      const cb = el('input', { type: 'checkbox' });
+      cb.checked = !!this.prefs?.spaceMouse;
+      cb.disabled = !sm?.supported();
+      cb.onchange = async () => {
+        setPref('spaceMouse', cb.checked, false);
+        if (!cb.checked) sm.stop();
+        else if (!(await sm.start()) && !platform.desktop) { try { await sm.choose(); } catch { /* (none chosen) */ } }
+        show();
+      };
+      const lab = el('label', { class: 'pm-check' }); lab.append(cb, ' Use a 3D mouse', state);
+      vw.appendChild(this.row('3D mouse', lab, 'check'));
+      vw.appendChild(this.row('3D mouse speed', select([['slow', 'Slow'], ['normal', 'Normal'], ['fast', 'Fast']], this.prefs?.spaceMouseSpeed || 'normal', (v) => setPref('spaceMouseSpeed', v, 'normal'))));
+      const rv = el('input', { type: 'checkbox' }); rv.checked = !!this.prefs?.spaceMouseReverse; rv.onchange = () => setPref('spaceMouseReverse', rv.checked, false);
+      const rl = el('label', { class: 'pm-check' }); rl.append(rv, ' Move the view, not the model (every axis the other way)');
+      vw.appendChild(this.row('', rl, 'check'));
+      show();
+      hint(vw, sm?.supported() ? 'Push, pull, tilt and twist the cap to pan, zoom and turn the view; a button fits the view. In the Windows app the device is found by itself; in a browser, Chrome or Edge asks which one.' : 'This browser can\'t read a 3D mouse (use the Windows app, or Chrome or Edge).');
+    }
+    hint(vw, 'Mouse only: drag with the middle button to pan; hold the middle button and the left (or right) one too to rotate; hold the middle button and click the left (or right) one, then drag up and down, to zoom. The wheel zooms either way.');
 
     // ---- Export
     newPage('export', 'Export');
@@ -2776,6 +2800,8 @@ export class UI {
   }
   // ---- the ribbon hidden (GitHub issue 20, for working from the keyboard): its buttons go, its tabs stay; a click on
   // a tab brings it back. Kept in the preferences.
+  // the mouse buttons' scheme of Settings ▸ Display (cadcontrols.js; GitHub issue 26)
+  applyMouseScheme() { const c = this.app.viewport?.controls; if (c) c.scheme = this.prefs?.mouseScheme === 'middlePan' ? 'middlePan' : 'default'; }
   ribbonHidden() { return !!this.prefs?.ribbonHidden; }
   setRibbonHidden(on) {
     this.prefs ||= {};
@@ -6642,6 +6668,19 @@ export class UI {
     this.updateDatumStatus(body,f);
   }
 
+  // A panel drawn again while a value is typed in it: the field typed in (by its place among the panel's fields)
+  // focused again with the cursor where it was, so the next key goes on into it (GitHub issue 23)
+  keepFocus(redraw, root = $('#pm')) {
+    const fields = () => [...(root?.querySelectorAll('input, select, textarea') || [])];
+    const ae = document.activeElement, i = root?.contains(ae) ? fields().indexOf(ae) : -1;
+    const sel = i >= 0 && typeof ae.selectionStart === 'number' ? [ae.selectionStart, ae.selectionEnd] : null;
+    redraw();
+    if (i < 0) return;
+    const now = fields()[i];
+    if (!now || now.tagName !== ae.tagName || now === ae) return;
+    now.focus();
+    if (sel) try { now.setSelectionRange(...sel); } catch { /* (a field without a cursor) */ }
+  }
   renderFaceList(body, f, fd = {}) {
     const a = this.app;
     const key = fd.key || 'faces', pm = a.pm;

@@ -18,7 +18,7 @@
 import * as THREE from 'three';
 import { icon } from './icons.js';
 import { platform } from './platform.js';
-import { materialById, MATERIALS, DEFAULT_BODY_COLOR, docJSON, stripThumbnail, fileStem, isDefaultName, createFeature, insertFeature, newRev, iconFor } from './model.js';
+import { materialById, MATERIALS, DEFAULT_BODY_COLOR, docJSON, stripThumbnail, fileStem, isDefaultName, createFeature, insertFeature, newRev, iconFor, newDoc } from './model.js';
 import { STD_TYPES, makeStdPart, fitToHole, fitLength, stdLengths, lengthLabel, setParts, heightOf } from './stdparts.js';
 import { gauss } from './sketch3dmodel.js';
 import { fmt, evalEquations, isValidName } from './expr.js';
@@ -2317,6 +2317,10 @@ export class AssemblyEditor {
     const cfgId = config !== undefined ? config : (p.doc.activeConfig ?? null);
     const c = { id: this.uid('c'), part: partId, name: `${p.name}<${n}>`, config: cfgId, pos: [0, 0, 0], rot: [0, 0, 0, 1], fixed: first, hidden: false };
     this.doc.components.push(c);
+    // (the first part's up axis taken by an empty assembly: a Z up part in an assembly that calls its height Y was
+    // GitHub issue 25; the model is not moved, only what its axes are called)
+    const up = (d) => (d?.upAxis === 'z' ? 'z' : 'y'), took = first && !isAssembly(p.doc) && up(p.doc) !== up(this.doc);
+    if (took) { if (up(p.doc) === 'z') this.doc.upAxis = 'z'; else delete this.doc.upAxis; this.app.applyUpAxis?.(); }
     await this.loadParts();
     // beside what is there already (to the right, a little apart)
     if (!first) {
@@ -2324,7 +2328,7 @@ export class AssemblyEditor {
       if (box && all) c.pos = [all.max[0] - box.min[0] + 0.15 * Math.max(1, all.max[0] - all.min[0]), all.min[1] - box.min[1], (all.min[2] + all.max[2]) / 2 - (box.min[2] + box.max[2]) / 2].map(r6);
     }
     this.sel = { kind: 'comp', id: c.id };
-    this.change(first ? `${c.name} inserted and fixed at the origin (the first component). Insert more, then mate them.` : `${c.name} inserted. Drag it into place or add mates.`);
+    this.change(first ? `${c.name} inserted and fixed at the origin (the first component).${took ? ` The assembly is ${up(this.doc).toUpperCase()} up, as the part is.` : ''} Insert more, then mate them.` : `${c.name} inserted. Drag it into place or add mates.`);
     if (first) { this.buildMesh(); this.vp.zoomToFit(); }
   }
 
@@ -2502,6 +2506,43 @@ export class AssemblyEditor {
     const others = this.contextCandidates(c);
     if (!others.length) { await this.openPart(c.id); this.app.status(`Editing ${p.name}: there are no other parts to show with it.`); return { ids: [] }; }
     return this.editInContext(id, others.map((x) => x.id));
+  }
+  // New Part (top-down, GitHub issue 21): an empty part made here, placed at the assembly's origin and fixed (in
+  // place: its coordinates are the assembly's), then opened in context with every other part, as see-through bodies to
+  // sketch on, project edges from and extrude up to. A flat face selected first gets a sketch at once.
+  async newPartInPlace() {
+    const a = this.app, names = new Set(this.doc.parts.map((p) => p.name));
+    let n = 1;
+    while (names.has('Part' + n)) n++;
+    const doc = newDoc();
+    doc.name = 'Part' + n;
+    if (this.doc.upAxis === 'z') doc.upAxis = 'z';
+    if (this.doc.units) doc.units = this.doc.units;
+    // (a face picked in the assembly: where the first sketch goes, in the assembly's coordinates = the new part's)
+    const r0 = this.sel?.kind === 'refs' ? this.sel.refs.find((r) => r.kind === 'plane' && r.comp !== ORIGIN) : null;
+    const on = r0 ? this.worldRef(r0) : null;
+    const pid = this.addPart(doc, null, null);
+    this.begin();
+    const c = { id: this.uid('c'), part: pid, name: `${doc.name}<1>`, config: null, pos: [0, 0, 0], rot: [0, 0, 0, 1], fixed: true, hidden: false };
+    this.doc.components.push(c);
+    await this.loadParts();
+    this.change(`${doc.name} made in place: fixed at the assembly's origin, so its coordinates are the assembly's.`);
+    const others = this.contextCandidates(c).map((x) => x.id);
+    if (others.length) { if (!(await this.editInContext(c.id, others))) return c; }
+    else {
+      // (an empty assembly: the part on its own; Back to the Assembly brings it in)
+      const asmTab = a.tabs[a.tabIndex];
+      await this.openPart(c.id);
+      this.contextOf = { asmTab, comp: c.id };
+      a.showBanner(`Editing ${doc.name}, made in ${this.doc.name || 'the assembly'}: its origin is the assembly's`, { label: 'Back to the Assembly', action: () => { a.showBanner(null); if (a.tabs.includes(asmTab)) a.activateTab(a.tabs.indexOf(asmTab)); } });
+    }
+    // (the face picked: a sketch on it, found among the context bodies where the assembly had it)
+    if (on?.n && a.mode === 'part') {
+      const gi = a.viewport.faceIndexNear?.(on.p), face = gi != null && gi >= 0 ? a.viewport.faceInfo(gi) : null;
+      if (face?.planar) a.createSketchOn(a.faceSketchPlane(face, on.p));
+    }
+    if (a.mode === 'part' && a.mode !== 'sketch') a.status(`${doc.name}: click Sketch on a plane, or on a face of the other parts (see-through), and model it in place. Back to the Assembly when done.`);
+    return c;
   }
   contextCandidates(c) {
     return this.doc.components.filter((x) => x.id !== c.id && !this.eff(x).suppressed && !this.eff(x).hidden && this.part(x.part) && !this.isSub(this.part(x.part)));
@@ -2756,7 +2797,9 @@ export class AssemblyEditor {
     const title = { linear: 'Component Pattern', circular: 'Circular Component Pattern', mirror: 'Mirror Components' }[kind];
     const v = await this.app.ui.promptFields(title, { linear: 'lpattern', circular: 'cpattern', mirror: 'mirror' }[kind], fields, `${seeds.length} component${seeds.length === 1 ? '' : 's'}: ${seeds.map((id) => this.comp(id)?.name).join(', ')}. Copies are fixed and follow their seeds.${kind === 'mirror' ? ' Mirror places copies as the mirror image (the parts are not mirrored: for parts the same both ways round).' : ''}`);
     if (!v) return;
-    const AX = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }, PL = { yz: [1, 0, 0], xz: [0, 1, 0], xy: [0, 0, 1] };
+    // (the axes and planes as the user calls them: with Z up, the Z axis is the upright one; GitHub issue 25)
+    const AX = Object.fromEntries(Object.entries({ x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] }).map(([k, v]) => [k, W.fromUser(v).map((x) => x + 0)]));
+    const PL = { yz: AX.x, xz: AX.y, xy: AX.z };
     const num = (x, name) => { const n = Number(x); if (!Number.isFinite(n)) throw new Error(`${name} must be a number`); return n; };
     try {
       const pt = pt0 ? { ...pt0 } : { id: this.uid('cp'), name: `${{ linear: 'Pattern', circular: 'Circular Pattern', mirror: 'Mirror' }[kind]}${(this.doc.compPatterns || []).length + 1}`, kind, seeds };
@@ -2900,7 +2943,9 @@ export class AssemblyEditor {
     return m;
   }
   // show the mate applied (components moved); an error when it can't be
-  previewMate() {
+  // redraw: the panel drawn again (false while a value is typed: drawn again, its field would be a new one, and the
+  // next key would go nowhere; GitHub issue 23)
+  previewMate(redraw = true) {
     const m = this.pmMate();
     // (not ready: a width or hinge waiting for its faces; shown as before it, the panel asking for them)
     if (!m) { if (this.pm?.picks.length === 2) { this.pm.error = null; this.cancelPreview(); this.renderPM(); } return; }
@@ -2945,7 +2990,12 @@ export class AssemblyEditor {
     if (r.ok) this.dofs = r.dofs || this.dofs;
     else Object.assign(this.doc.components, JSON.parse(this.pmBefore).map((x, i) => Object.assign(this.doc.components[i], x)));
     this.updateGeometry();
-    this.renderPM();
+    if (redraw) { this.renderPM(); return; }
+    // (the message only, in place)
+    const root = $('#pm'), old = root?.querySelector('[data-mate-error]');
+    if (this.pm.error && !old) root?.querySelector('.pm-group')?.before(el('div', { class: 'pm-msg err', 'data-mate-error': '' }, esc(this.pm.error)));
+    else if (this.pm.error) old.textContent = this.pm.error;
+    else old?.remove();
   }
   okMate() {
     const need = MATE_TYPES[this.pm?.type]?.extra || 0;
@@ -3314,6 +3364,7 @@ export class AssemblyEditor {
     return {
       assembly: [
         { icon: 'insertComponent', label: 'Insert Components', action: () => this.insertComponents() },
+        { icon: 'part', label: 'New Part', action: () => this.newPartInPlace() },
         { icon: 'stdParts', label: 'Standard Parts', action: () => this.standardParts() },
         { icon: 'stdParts', label: 'Fasten All Holes', action: () => this.autoFastenDialog() },
         { icon: 'equations', label: 'Equations', action: () => this.showEquations() },
@@ -3410,6 +3461,7 @@ export class AssemblyEditor {
       ],
       Insert: [
         { label: 'Components…', icon: 'insertComponent', action: () => this.insertComponents() },
+        { label: 'New Part (in place)', icon: 'part', action: () => this.newPartInPlace() },
         { label: 'Standard Parts…', icon: 'stdParts', action: () => this.standardParts() },
         { label: 'Assembly Hole…', icon: 'asmHole', action: () => this.startAsmFeature('hole') },
         { label: 'Assembly Cut…', icon: 'asmCut', action: () => this.startAsmFeature('cut') },
@@ -3639,7 +3691,7 @@ export class AssemblyEditor {
     act.appendChild(el('button', { title: 'OK (Enter)', onclick: () => this.okMate() }, icon('ok')));
     act.appendChild(el('button', { title: 'Close (Esc)', onclick: () => this.cancelMate() }, icon('cancel')));
     root.appendChild(act);
-    if (pm.error) root.appendChild(el('div', { class: 'pm-msg err' }, esc(pm.error)));
+    if (pm.error) root.appendChild(el('div', { class: 'pm-msg err', 'data-mate-error': '' }, esc(pm.error)));
     const g1 = ui.pmGroup(root, 'Entities to Mate', 'asm:ents');
     const list = el('div', { class: 'pm-list' });
     pm.picks.forEach((r, i) => {
@@ -3675,7 +3727,7 @@ export class AssemblyEditor {
       if (info?.value) {
         g2.appendChild(el('label', { class: 'pm-label' }, { angle: 'Angle', gear: 'Ratio (turns of entity 2 per turn of entity 1)', rack: 'Rack travel per pinion turn', screw: 'Advance per turn (pitch)', slot: 'Distance from the edge (0: on it)', coupler: 'Ratio (slide of entity 2 per mm of entity 1)' }[pm.type] || 'Distance'));
         const vu = info.value === '°' ? '°' : info.value === 'ratio' ? '' : 'mm';
-        g2.appendChild(ui.exprInput(pm.value ?? 0, vu, (v) => { const x = Number(v); if (Number.isFinite(x) && x > 0 || (vu !== '' && Number.isFinite(x))) { pm.value = x; this.previewMate(); } }, { min: 0 }));
+        g2.appendChild(ui.exprInput(pm.value ?? 0, vu, (v) => { const x = Number(v); if (Number.isFinite(x) && x > 0 || (vu !== '' && Number.isFinite(x))) { pm.value = x; this.previewMate(false); } }, { min: 0 }));
         if (pm.type === 'gear') g2.appendChild(el('div', { class: 'pm-hint' }, 'Pick the two gears\' cylinders (their pitch circles): the ratio starts as their radii\'s. Turn one gear and the other follows. Use Reverse for an internal gear, or pulleys on a belt or sprockets on a chain (both turn the same way).'));
         if (pm.type === 'coupler') g2.appendChild(el('div', { class: 'pm-hint' }, 'Pick an axis, edge or flat face of each component (a face slides along its normal): as one slides, the other slides the ratio of it. Reverse makes it slide the other way.'));
         if (pm.type === 'rack') g2.appendChild(el('div', { class: 'pm-hint' }, 'Pick the pinion\'s cylinder and a straight edge (or the flat face) of the rack along which it runs: the travel starts as the pinion\'s circumference (π × diameter).'));
@@ -3696,7 +3748,7 @@ export class AssemblyEditor {
         g2.appendChild(lb);
         if (pm.limit) for (const k of ['min', 'max']) {
           g2.appendChild(el('label', { class: 'pm-label' }, k === 'min' ? 'Minimum' : 'Maximum'));
-          const input = ui.exprInput(pm[k] ?? '', pm.type === 'angle' || pm.type === 'hinge' ? '°' : 'mm', (v) => { pm[k] = v === '' ? '' : Number(v); this.previewMate(); });
+          const input = ui.exprInput(pm[k] ?? '', pm.type === 'angle' || pm.type === 'hinge' ? '°' : 'mm', (v) => { pm[k] = v === '' ? '' : Number(v); this.previewMate(false); });
           input.dataset.mateLimit = k; g2.appendChild(input);
         }
       }

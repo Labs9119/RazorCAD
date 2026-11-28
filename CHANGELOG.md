@@ -6,6 +6,31 @@ Detailed status of the change-request documents: `Change requests\Progress.md`.
 
 ---
 
+## 2026-11-29 08:19 — New Part in place, mouse-only navigation, 3D mice, Z up in assemblies, mate values typed, kernels on little memory
+
+- **New Part in place (GitHub issue 21):** Assembly tab ▸ New Part (and Insert ▸ New Part) makes an empty part fixed at
+  the assembly's origin and opens it with the other parts as see-through context bodies; a flat face selected first
+  gets a sketch at once; in an empty assembly the part opens on its own (assembly.js newPartInPlace).
+- **Mouse only (GitHub issue 26):** Settings ▸ Display ▸ Mouse buttons ▸ Mouse only: middle-drag pans, middle + left
+  (or right) held rotates, middle + a left (or right) click then a drag zooms (cadcontrols.js scheme 'middlePan').
+- **3D mice (GitHub issue 24):** Settings ▸ Display ▸ Use a 3D mouse: push to pan and zoom, tilt and twist to turn, a
+  button fits the view; speed and reverse settings. The Windows app reads the device on its desktop side from Windows'
+  own HID driver (spacemouse.py: the app's browser has no device chooser); the browser version through WebHID
+  (spacemouse.js). Not yet tried with a real device.
+- **Z up in assemblies (GitHub issue 25):** an empty assembly takes its first part's up axis; Exploded View's
+  directions and component patterns' and mirrors' axes and planes are the assembly's own, as named (with Z up, +Z and
+  the Z axis are upright).
+- **Mate values (GitHub issue 23):** a distance or angle typed into a mate took one key at a time (the panel was drawn
+  again at each key, its field with it). Now the field keeps the focus; Motion Study's values and Assembly Hole's
+  sizes likewise (ui.js keepFocus).
+- **Kernels on little memory (GitHub issue 22):** a geometry kernel that stops as it starts is tried again on one
+  thread, and reported only if every try fails; with under 2 GB free a kernel gets at most 2 threads, under 1 GB one
+  (machine.js threadsPerKernel, kernelclient.js).
+- Tests: mate-value-typing, assembly-z-up, kernel-start-fallback, mouse-only-navigation, assembly-new-part-in-place,
+  space-mouse-view, tests/test_spacemouse.py.
+
+---
+
 ## 2026-11-22 21:37 — Convert to Sheet Metal: faces to keep with a thickness of your own; closed corners with a radius set (GitHub issue 16)
 
 - **Faces to keep:** with **Use the body's thickness** off, **Pick Faces to Keep** takes faces on the other side of

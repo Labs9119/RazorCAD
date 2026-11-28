@@ -52,6 +52,7 @@ _webview_http.WSGIServer.request_queue_size = 128
 
 from crashreport import CrashReporter, _pid_alive  # noqa: E402
 from kernelsig import kernel_signature  # noqa: E402
+from spacemouse import SpaceMouse  # noqa: E402
 
 APP_NAME = 'RazorCAD'
 # RazorCAD's own file extensions (JSON inside), so Windows can open them with RazorCAD.
@@ -1373,6 +1374,16 @@ class Api:
         return True
 
     # --- the PC, for how many geometry kernels may work at once (app/js/machine.js) ---
+    # --- a 3D mouse (spacemouse.py; GitHub issue 24): found and read in a thread, its latest axes asked for ------
+    def spacemouse_start(self):
+        if getattr(self, '_spacemouse', None) is None:
+            self._spacemouse = SpaceMouse()
+        return self._spacemouse.start()
+
+    def spacemouse_state(self):
+        sm = getattr(self, '_spacemouse', None)
+        return sm.state() if sm else None
+
     def system_info(self):
         class MemoryStatus(ctypes.Structure):
             _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong), ('ullTotalPhys', ctypes.c_ulonglong),

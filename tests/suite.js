@@ -4915,6 +4915,230 @@ const UI = {
     return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'moved from the preferences, written, renamed and deleted in the folder, copied into another folder and back' };
   },
 
+  // A mate's value typed key by key (GitHub issue 23): the field keeps the focus and takes every digit, 125 in three keys
+  async 'mate-value-typing'() {
+    const a = window.app;
+    const p = M.newDoc(); p.name = 'Cube';
+    const s = M.createFeature(p, 'sketch', { plane: { ref: 'top' } });
+    const pts = [[-10, -10], [10, -10], [10, 10], [-10, 10]];
+    Object.assign(s, { points: pts.map(([x, y], i) => ({ id: 'p' + (i + 1), x, y })), curves: pts.map((_, i) => ({ id: 'c' + (i + 1), type: 'line', p1: 'p' + (i + 1), p2: 'p' + ((i + 1) % 4 + 1), construction: false })), constraints: [] });
+    p.features.push(s, M.createFeature(p, 'extrude', { sketch: s.id, depth: 20 }));
+    a.newAssembly(); await wait(400); closeModals();
+    const asm = a.drawing, pid = asm.addPart(p, null, null);
+    await asm.addComponent(pid); await asm.addComponent(pid);
+    const [c1, c2] = asm.doc.components;
+    c1.pos = [0, 0, 0]; c2.pos = [50, 0, 0];
+    await until(() => asm.doc.components.every((c) => asm.geo(c)?.mesh), 30000, 100);
+    asm.startMate();
+    // (the two facing side faces, in each component's own coordinates)
+    asm.pmPick({ comp: c1.id, kind: 'plane', p: [10, 10, 0], n: [1, 0, 0], what: 'Face', gi: 'a' });
+    asm.pmPick({ comp: c2.id, kind: 'plane', p: [-10, 10, 0], n: [-1, 0, 0], what: 'Face', gi: 'b' });
+    const btn = [...document.querySelectorAll('#pm button')].find((b) => /distance/i.test(b.title || b.textContent));
+    btn?.click(); await wait(50);
+    const field = () => [...document.querySelectorAll('#pm input')].find((i) => i.type !== 'checkbox');
+    let f = field();
+    if (!f) return { ok: false, detail: `no value field (type ${asm.pm?.type})` };
+    f.focus(); f.value = '';
+    const typed = [];
+    for (const ch of '125') {
+      const cur = document.activeElement;
+      if (cur?.tagName !== 'INPUT') return { ok: false, detail: `the field lost the focus after "${typed.join('')}"` };
+      cur.value += ch; cur.dispatchEvent(new Event('input', { bubbles: true })); await wait(30);
+      typed.push(ch);
+    }
+    const v = asm.pm?.value, still = document.activeElement?.tagName === 'INPUT' && document.activeElement.value === '125';
+    asm.cancelMate?.(true);
+    return v === 125 && still ? { ok: true, detail: 'typed 1, 2, 5: the field kept the focus and the mate took 125' } : { ok: false, detail: `value ${v}, field "${document.activeElement?.value}" (${asm.pm?.type})` };
+  },
+
+  // Z up in assemblies (GitHub issue 25): an empty assembly takes its first part's Z up; then a circular pattern
+  // about the Z axis and an explode along +Z go upright (RazorCAD's own Y), not along its Z
+  async 'assembly-z-up'() {
+    const a = window.app, W = await import('/js/wcs.js'), bad = [];
+    const keepUp = a.ui.prefs?.upAxis, keepPrompt = a.ui.promptFields;
+    try {
+      if (a.ui.prefs) delete a.ui.prefs.upAxis;
+      const p = M.newDoc(); p.name = 'Post'; p.upAxis = 'z';
+      const s = M.createFeature(p, 'sketch', { plane: { ref: 'top' } });
+      const pts = [[-5, -5], [5, -5], [5, 5], [-5, 5]];
+      Object.assign(s, { points: pts.map(([x, y], i) => ({ id: 'p' + (i + 1), x, y })), curves: pts.map((_, i) => ({ id: 'c' + (i + 1), type: 'line', p1: 'p' + (i + 1), p2: 'p' + ((i + 1) % 4 + 1), construction: false })), constraints: [] });
+      p.features.push(s, M.createFeature(p, 'extrude', { sketch: s.id, depth: 30 }));
+      a.newAssembly(); await wait(400); closeModals();
+      const asm = a.drawing;
+      if (asm.doc.upAxis === 'z') bad.push('the new assembly was Z up already');
+      const pid = asm.addPart(p, null, null);
+      await asm.addComponent(pid);
+      if (asm.doc.upAxis !== 'z' || W.getUp() !== 'z') bad.push(`the assembly did not take the part's Z up (${asm.doc.upAxis}, ${W.getUp()})`);
+      await asm.addComponent(pid);
+      // (a circular pattern about the Z axis: about RazorCAD's Y, upright)
+      const c2 = asm.doc.components[1];
+      asm.select({ kind: 'comp', id: c2.id });
+      a.ui.promptFields = async (title, ic, fields) => Object.fromEntries(fields.map((f) => [f.key, f.key === 'axis' ? 'z' : f.key === 'count' ? 2 : f.value]));
+      await asm.startCompPattern('circular');
+      const pt = (asm.doc.compPatterns || []).at(-1);
+      if (!pt || pt.axis.d.some((x, i) => Math.abs(x - [0, 1, 0][i]) > 1e-9)) bad.push(`the Z axis of a pattern: ${JSON.stringify(pt?.axis)}`);
+      // (the exploded view's +Z: upright)
+      asm.startExplode(); await wait(50);
+      const t = asm.explodeTool;
+      const plusZ = [...document.querySelectorAll('.ex-dirs button')].find((b) => b.textContent === '+Z');
+      plusZ?.click();
+      if (!plusZ || t?.dir.some((x, i) => Math.abs(x - [0, 1, 0][i]) > 1e-9)) bad.push(`+Z in the exploded view: ${plusZ ? JSON.stringify(t?.dir) : 'no +Z button'}`);
+      t?.close(false);
+    } catch (e) { bad.push(e.message); } finally {
+      a.ui.promptFields = keepPrompt;
+      if (a.ui.prefs) { if (keepUp) a.ui.prefs.upAxis = keepUp; else delete a.ui.prefs.upAxis; }
+    }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'the empty assembly took the Z up part\'s axes; a pattern about Z and an explode along +Z are upright' };
+  },
+
+  // A kernel that stops as it starts (GitHub issue 22: 5 threads with 1 GB free): tried again on one thread, and not
+  // reported as a crash when that works; fewer threads when the memory is short
+  async 'kernel-start-fallback'() {
+    const { KernelClient } = await import('/js/kernelclient.js'), { threadsPerKernel } = await import('/js/machine.js'), bad = [];
+    class Failing extends KernelClient {
+      newWorker() {
+        const w = super.newWorker();
+        if (!this.failedOnce) { this.failedOnce = true; setTimeout(() => w.onerror?.({ message: 'Out of memory (test)', preventDefault() {} }), 0); }
+        return w;
+      }
+    }
+    const k = new Failing({ threads: 4 });
+    let crashes = 0;
+    k.onCrash = () => { crashes++; };
+    try {
+      await k.ready;
+      const r = await k.request('ping');
+      if (!r) bad.push('no answer after the retry');
+      if (k.threads !== 1) bad.push(`retried on ${k.threads} threads`);
+      if (crashes) bad.push(`${crashes} crash${crashes === 1 ? '' : 'es'} reported for a start that worked on the retry`);
+    } catch (e) { bad.push('did not start: ' + e.message); } finally { k.dispose(); }
+    const t = (free) => threadsPerKernel(12, true, false, free);
+    if (t(1000) !== 1 || t(1500) !== 2 || t(8000) !== threadsPerKernel(12, true, false)) bad.push(`threads by free memory: ${t(1000)}, ${t(1500)}, ${t(8000)}`);
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'a failed start tried again on one thread, not reported; 1 thread under 1 GB free, 2 under 2 GB' };
+  },
+
+  // The mouse-only scheme (GitHub issue 26): middle-drag pans, middle + left held rotates, middle + a left click then a
+  // drag zooms; the usual scheme is as it was (middle-drag rotates)
+  async 'mouse-only-navigation'() {
+    const a = window.app, vp = a.viewport, c = vp.controls, cv = vp.canvas, bad = [];
+    const keep = c.scheme;
+    const r = cv.getBoundingClientRect(), x0 = r.left + r.width / 2, y0 = r.top + r.height / 2;
+    const ev = (type, x, y, button, buttons) => cv.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button, buttons, pointerId: 7, bubbles: true, pointerType: 'mouse' }));
+    const state = () => ({ q: c.camera.quaternion.clone(), t: c.target.clone(), z: c.camera.zoom });
+    const turned = (s0, s1) => s0.q.angleTo(s1.q) > 1e-3, moved = (s0, s1) => s0.t.distanceTo(s1.t) > 1e-6, zoomed = (s0, s1) => Math.abs(s0.z - s1.z) > 1e-9 * s0.z;
+    try {
+      await a.setDoc(M.newDoc()); await wait(100);
+      c.scheme = 'middlePan';
+      let s0 = state();
+      ev('pointerdown', x0, y0, 1, 4); ev('pointermove', x0 + 30, y0 + 10, -1, 4); ev('pointermove', x0 + 60, y0 + 20, -1, 4);
+      let s1 = state();
+      if (!moved(s0, s1) || turned(s0, s1)) bad.push('middle-drag did not pan');
+      // (the left button held as well: rotate)
+      s0 = state();
+      ev('pointermove', x0 + 60, y0 + 20, 0, 5); ev('pointermove', x0 + 90, y0 + 40, -1, 5); ev('pointermove', x0 + 120, y0 + 60, -1, 5);
+      s1 = state();
+      if (!turned(s0, s1)) bad.push('middle + left did not rotate');
+      ev('pointermove', x0 + 120, y0 + 60, 0, 4); // (left let go after moving: back to panning)
+      // (a left click with the middle button down, then a drag: zoom)
+      ev('pointermove', x0 + 120, y0 + 60, 0, 5); ev('pointermove', x0 + 120, y0 + 60, 0, 4);
+      s0 = state();
+      ev('pointermove', x0 + 120, y0 + 20, -1, 4); ev('pointermove', x0 + 120, y0 - 20, -1, 4);
+      s1 = state();
+      if (!zoomed(s0, s1) || turned(s0, s1)) bad.push('middle + a left click, then a drag, did not zoom');
+      ev('pointerup', x0 + 120, y0 - 20, 1, 0);
+      // (the usual scheme: middle-drag rotates)
+      c.scheme = 'default';
+      s0 = state();
+      ev('pointerdown', x0, y0, 1, 4); ev('pointermove', x0 + 30, y0, -1, 4); ev('pointermove', x0 + 60, y0, -1, 4); ev('pointerup', x0 + 60, y0, 1, 0);
+      if (!turned(s0, state())) bad.push('the usual middle-drag no longer rotates');
+      // (the setting)
+      const keepP = a.ui.prefs.mouseScheme;
+      a.ui.prefs.mouseScheme = 'middlePan'; a.ui.applyMouseScheme();
+      if (c.scheme !== 'middlePan') bad.push('the setting did not change the scheme');
+      if (keepP) a.ui.prefs.mouseScheme = keepP; else delete a.ui.prefs.mouseScheme;
+    } finally { c.scheme = keep; c.drag = null; }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'mouse only: middle pans, middle + left rotates, middle + a left click then a drag zooms; the usual middle-drag still rotates' };
+  },
+
+  // New Part in place (GitHub issue 21): in an empty assembly it opens on its own, fixed at the origin; with a cube in
+  // the assembly and its top face selected, it opens with the cube in context and a sketch on that face
+  async 'assembly-new-part-in-place'() {
+    const a = window.app, bad = [];
+    const back = async (asm) => { const i = a.tabs.findIndex((t) => t.drawing === asm); if (a.mode === 'sketch') a.exitSketch(false); a.showBanner(null); if (i >= 0) await a.activateTab(i); await wait(200); };
+    // (an empty assembly)
+    a.newAssembly(); await wait(400); closeModals();
+    let asm = a.drawing;
+    if (!asm.commandDefs().assembly.some((d) => d.label === 'New Part')) bad.push('no New Part on the Assembly tab');
+    await asm.newPartInPlace(); await wait(300);
+    const c0 = asm.doc.components[0];
+    if (!c0 || !c0.fixed || c0.pos.some((x) => x !== 0)) bad.push(`empty assembly: ${JSON.stringify(c0)}`);
+    if (a.mode !== 'part' || a.doc?.name !== 'Part1') bad.push(`empty assembly: the part did not open (${a.mode}, ${a.doc?.name})`);
+    // (modelled there: a block, which the assembly shows once back in it)
+    {
+      const d = a.doc, s0 = M.createFeature(d, 'sketch', { plane: { ref: 'top' } });
+      const q = [[0, 0], [30, 0], [30, 10], [0, 10]];
+      Object.assign(s0, { points: q.map(([x, y], i) => ({ id: 'q' + i, x, y })), curves: q.map((_, i) => ({ id: 'k' + i, type: 'line', p1: 'q' + i, p2: 'q' + ((i + 1) % 4), construction: false })), constraints: [] });
+      d.features.push(s0, M.createFeature(d, 'extrude', { sketch: s0.id, depth: 5 }));
+      a.commit(); await a.rebuild?.(); await wait(300);
+    }
+    await back(asm);
+    if (!(await until(() => asm.geo(asm.doc.components[0])?.mesh?.triangles?.length, 30000, 100))) bad.push('the block made in place is not shown in the assembly');
+    // (a cube, its top face selected)
+    const p = M.newDoc(); p.name = 'Cube';
+    const s = M.createFeature(p, 'sketch', { plane: { ref: 'top' } });
+    const pts = [[-10, -10], [10, -10], [10, 10], [-10, 10]];
+    Object.assign(s, { points: pts.map(([x, y], i) => ({ id: 'p' + (i + 1), x, y })), curves: pts.map((_, i) => ({ id: 'c' + (i + 1), type: 'line', p1: 'p' + (i + 1), p2: 'p' + ((i + 1) % 4 + 1), construction: false })), constraints: [] });
+    p.features.push(s, M.createFeature(p, 'extrude', { sketch: s.id, depth: 20 }));
+    a.newAssembly(); await wait(400); closeModals();
+    asm = a.drawing;
+    const pid = asm.addPart(p, null, null);
+    await asm.addComponent(pid);
+    await until(() => asm.geo(asm.doc.components[0])?.mesh, 30000, 100);
+    const cube = asm.doc.components[0];
+    asm.select({ kind: 'refs', refs: [{ comp: cube.id, kind: 'plane', p: [0, 20, 0], n: [0, 1, 0], what: 'Face', gi: 'top' }] });
+    await asm.newPartInPlace();
+    await until(() => a.mode === 'sketch', 20000, 100);
+    const made = asm.doc.components.find((x) => x !== cube);
+    if (!made || !made.fixed) bad.push('the new part is not a fixed component');
+    if (!a.doc?.features.some((f) => f.type === 'import' && f.context?.comp === cube.id)) bad.push('the cube is not in context');
+    const sk = a.doc?.features.find((f) => f.type === 'sketch');
+    if (a.mode !== 'sketch' || sk?.plane?.ref !== 'face' || Math.abs((sk?.plane?.face?.p?.[1] ?? 0) - 20) > 1e-6) bad.push(`no sketch on the top face (${a.mode}, ${JSON.stringify(sk?.plane?.face)})`);
+    await back(asm);
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'empty assembly: the part opens, fixed at the origin; with a cube: in context, a sketch on its top face' };
+  },
+
+  // A 3D mouse (GitHub issue 24; no device here: its reports made up): read as the devices send them, the view panned
+  // by a sideways push, zoomed by a push forward, turned by a twist; a cap at rest moves nothing; the setting shows
+  async 'space-mouse-view'() {
+    const a = window.app, S = await import('/js/spacemouse.js'), c = a.viewport.controls, bad = [];
+    const dv = (...v) => { const b = new DataView(new ArrayBuffer(v.length * 2)); v.forEach((x, i) => b.setInt16(2 * i, x, true)); return b; };
+    const st = { t: [0, 0, 0], r: [0, 0, 0], buttons: 0 };
+    S.parseReport(1, dv(200, 0, 0), st); S.parseReport(2, dv(0, 0, 0), st);
+    if (st.t[0] !== 200) bad.push(`report 1: ${st.t}`);
+    S.parseReport(1, dv(1, 2, 3, 4, 5, 6), st);
+    if (String(st.r) !== '4,5,6') bad.push(`six axes in one report: ${st.r}`);
+    // (what the view is told to do, on a stand-in for its controls: the shared camera may be moving for other reasons)
+    const did = [], fake = { pan: (x, y) => did.push(['pan', x, y]), zoomAt: (f) => did.push(['zoom', f]), rotateScreen: (h, v) => did.push(['turn', h, v]), roll: (r) => did.push(['roll', r]) };
+    const move = (t, r) => { did.length = 0; const moved = S.moveView(fake, { t, r, buttons: 0 }, 0.1, 1, false); return { moved, did: did.slice() }; };
+    let m = move([300, 0, 0], [0, 0, 0]);
+    if (!(m.did.length === 1 && m.did[0][0] === 'pan' && m.did[0][1] > 0 && m.did[0][2] === 0)) bad.push(`a sideways push: ${JSON.stringify(m.did)}`);
+    m = move([0, -300, 0], [0, 0, 0]);
+    if (!(m.did.length === 1 && m.did[0][0] === 'zoom' && m.did[0][1] > 1)) bad.push(`a push forward did not zoom in: ${JSON.stringify(m.did)}`);
+    m = move([0, 0, 0], [0, 0, 300]);
+    if (!(m.did.length === 1 && m.did[0][0] === 'turn' && Math.abs(m.did[0][1]) > 0)) bad.push(`a twist did not turn the view: ${JSON.stringify(m.did)}`);
+    m = move([5, -8, 10], [3, -11, 0]);
+    if (m.moved || m.did.length) bad.push(`a cap at rest moved the view: ${JSON.stringify(m.did)}`);
+    // (and the real controls take it)
+    const z0 = c.camera.zoom; S.moveView(c, { t: [0, -300, 0], r: [0, 0, 0], buttons: 0 }, 0.1, 1, false);
+    if (!(c.camera.zoom > z0)) bad.push("the view's own controls did not zoom");
+    // (the setting)
+    a.ui.showSettings?.(); await wait(100);
+    const page = document.querySelector('[data-page="display"]'); page?.click(); await wait(50);
+    if (!document.querySelector('[data-space-mouse]')) bad.push('no 3D mouse setting');
+    closeModals();
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'reports read; push sideways pans, forward zooms in, a twist turns; at rest nothing moves; in Settings ▸ Display' };
+  },
+
   // gear and rack-pinion mates, through the assembly solver: gear A (R10) turned 30° turns gear B (R20) −15°,
   // the rack slides 2π·10 · 30/360 = 5.236 mm; then 200° more in four steps (turns past half a turn add up)
   async 'gear-rack-mates'() {
