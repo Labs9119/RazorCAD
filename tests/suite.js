@@ -1075,7 +1075,8 @@ const UI = {
     if(!/Move\/Copy Body/.test(document.querySelector('#ctxmenu')?.textContent||''))bad.push('no Move/Copy Body in the face menu');
     a.ui.closeContext();
     // (a feature selected, then an assembly's tab: its highlighted faces gone)
-    a.select({kind:'feature',id:plate.id});await wait(80);
+    // (waited for: on a slow machine the highlight comes after more than a moment)
+    a.select({kind:'feature',id:plate.id});await until(()=>Object.keys(a.viewport._faceSets||{}).length,3000,40);
     const had=Object.keys(a.viewport._faceSets||{}).length;
     const ed={attach(){},detach(){},doc:{},name:'x'};try{a.enterDrawing(ed);}catch{}
     const left=Object.keys(a.viewport._faceSets||{}).length;
