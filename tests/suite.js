@@ -9344,6 +9344,8 @@ const h = await rc.sketch('top', (s) => { s.circle(-20, 0, 4); s.circle(20, 0, 4
     if(!a.faceProfilePicking())return {ok:false,detail:'Loft does not accept model faces'};
     const vp=a.viewport;
     vp.setStandardView('front',false);await settle();
+    // (the view still, so the point is clicked where it is shown: on a slow machine it can still be moving here)
+    {let last='',same=0;await until(()=>{const k=[...vp.camera.position.toArray(),vp.camera.zoom,...vp.controls.target.toArray()].map(x=>x.toFixed(6)).join();same=k===last?same+1:0;last=k;return same>=3;},5000,60);}
     const events=viewEvents(),point=vp.camera.position.clone().set(4,0,20);
     await events.click(...events.toScreen(point));await settle();
     if(a.pm.feature.profiles[0]?.kind!=='modelFace'||a.pm.feature.profiles[0]?.body!==d.faces[1].id)return {ok:false,detail:'Canvas click selected the unsplit sketch behind the face'};
