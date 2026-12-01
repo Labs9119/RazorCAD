@@ -36,6 +36,7 @@ import { BodiesToParts, masterImports } from './bodiestoparts.js';
 import * as D from './drawing.js';
 import { Macros } from './macros.js';
 import { SpaceMouse } from './spacemouse.js';
+import { ToolMemory } from './toolmemory.js';
 import { Plugins } from './plugins.js';
 import { igesToStep } from './igesstep.js';
 import { installA11y, onControl } from './a11y.js';
@@ -117,6 +118,7 @@ class App {
     this.tabKernelMax = 1;
     this.sizeKernels();
     this.macros = new Macros(this); // (Tools ▸ Macros: recording and running them)
+    this.toolMemory = new ToolMemory(this.ui); // (each tool's last settings: GitHub issue 28)
     this.spaceMouse = new SpaceMouse(this); // (a 3D mouse, when Settings ▸ Display ▸ 3D mouse turns it on)
     this.b2p = new BodiesToParts(this); // (linked parts made from this part's bodies, or this part's master)
     this.plugins = new Plugins(this); // (Tools ▸ Plug-ins: tools of the user's own, each with a ribbon tab; started once the preferences are read)
@@ -5210,6 +5212,8 @@ class App {
     const selF = sel?.kind === 'feature' ? M.findFeature(doc, sel.id) : null;
     const props = {};
     if (op) props.op = op;
+    // (the settings this tool was last used with; what is picked or found here comes on top)
+    const mem = this.toolMemory?.recall(type, op) || {};
     if (type === 'smTransition') {
       // the axis line's sketch (or 3D sketch): the one just sketched or selected, or the last unused one holding just
       // a line; none: pick a plane and sketch the line, then the transition carries on
@@ -5250,7 +5254,7 @@ class App {
         return;
       }
       props.sketch = sk?.id ?? null;
-      if (type === 'extrude' && op === 'cut' && this.result.body) props.end = 'through2';
+      if (type === 'extrude' && op === 'cut' && this.result.body && !mem.end) props.end = 'through2';
       if (type === 'extrude') {
         if (sk && S.isOpenSketch(sk)) props.thin = true; // open curves: a thin wall
         const regions = sk && LR.selectableRegions(this.result.sketches.get(sk.id)?.sketch || sk);
@@ -5408,10 +5412,10 @@ class App {
     if (type === 'split' && selF?.type === 'plane') props.tool = selF.id;
     if (type === 'point' && sel?.kind === 'vertex') { props.pointType = 'vertex'; props.vertex = { p: sel.p }; }
     if (type === 'sketch3d' && sel?.kind === 'vertex') { const q = (sel.p.toArray ? sel.p.toArray() : sel.p).map((x) => +x.toFixed(6)); props.pts = [{ x: q[0], y: q[1], z: q[2] }]; }
-    const f = M.createFeature(doc, type, props);
+    const f = M.createFeature(doc, type, { ...mem, ...props });
     if (this.units === 'in') this.ui.inchDefaults(f); // (default sizes in round inches)
     M.insertFeature(doc, f);
-    this.pm = { kind: 'feature', feature: f, isNew: true, start: JSON.stringify(f) };
+    this.pm = { kind: 'feature', feature: f, isNew: true, start: JSON.stringify(f), op: op || null };
     // (a profile seen straight on, as it was drawn: the view turned so the depth of the extrude or revolve shows)
     const fromSk = preSketch || (selF?.type === 'sketch' ? selF : null), fr = fromSk && this.result.sketches.get(fromSk.id)?.frame;
     if (['extrude', 'revolve', 'smBase', 'smExtrude', 'surfExtrude', 'surfRevolve', 'structMember'].includes(type) && fr && Math.abs(this.viewport.camera.getWorldDirection(new THREE.Vector3()).dot(fr.n)) > 0.98) this.viewport.setStandardView('iso');
@@ -5511,6 +5515,7 @@ class App {
       if (this._pmRefs?.f === pm.feature) Object.assign(pm.feature, this._pmRefs.u);
       M.acceptGuessedRefs(pm.feature);
       breadcrumb(`OK feature: ${pm.feature.name} ${JSON.stringify(pm.feature).slice(0, 300)}`);
+      if (pm.isNew) this.toolMemory?.remember(pm.feature, pm.op);
       this.commit();
       this.selection = { kind: 'feature', id: pm.feature.id };
     }

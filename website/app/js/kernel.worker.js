@@ -9822,15 +9822,19 @@ async function rebuild(doc, previewId = null, opts = {}) {
             length: ev(f.length), lengthRef: f.lengthRef, angle: ev(f.angle), position: f.position, offset: ev(f.offset || 0),
             R: R0, flip: !!f.flip, sameSide: !!f.sameSide, relief: { type: f.reliefType || 'rect', ratio: ev(f.reliefRatio ?? 0.5) },
             extent: { type: f.widthType || 'full', a: ev(f.startOffset ?? 0), b: ev(f.endOffset ?? 0), width: ev(f.flangeWidth ?? 0), swap: !!f.swapEnds },
+            // (meeting flanges made before at their corners: new features; older parts as they were)
+            meetEarlier: !!f.meetFlanges && f.corner !== 'open',
           });
-          // corners between these flanges: closed with the gap (older parts: open)
-          if ((f.corner === 'closed' || f.corner === 'butt' || f.corner === 'square') && edges.length > 1) {
+          // corners between these flanges, and with flanges made before that they meet: closed with the gap (older
+          // parts: open)
+          if ((f.corner === 'closed' || f.corner === 'butt' || f.corner === 'square') && (edges.length > 1 || out.met?.length)) {
             const gap = ev(f.cornerGap ?? 0.1);
             if (!(gap >= 0)) throw new Error('The corner gap can\'t be negative');
-            const only = new Set(out.bends.slice(sheet.bends.length).map((b) => b.id));
-            out = SM.closedCorner(out, { gap, swap: !!f.cornerSwap, only, quiet: true, type: f.corner === 'closed' ? 'overlap' : f.corner, bend: f.cornerBend || 'vcut' });
+            const made = out.bends.slice(sheet.bends.length).map((b) => b.id), only = new Set([...made, ...(out.met || [])]);
+            out = SM.closedCorner(out, { gap, swap: !!f.cornerSwap, only, need: new Set(made), quiet: true, type: f.corner === 'closed' ? 'overlap' : f.corner, bend: f.cornerBend || 'vcut' });
             if (out.cornerCount) res.notes[f.id] = `${out.cornerCount} corner${out.cornerCount === 1 ? '' : 's'} closed`;
           }
+          delete out.met;
           setSheet(rec, out);
           break;
         }

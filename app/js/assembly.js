@@ -363,6 +363,11 @@ export const originRef = (key) => (key === 'origin'
   ? { comp: ORIGIN, kind: 'point', p: [0, 0, 0], what: 'Origin', plane: 'origin' }
   : { comp: ORIGIN, kind: 'plane', p: [0, 0, 0], n: G.STD_PLANES[key].n.slice(), what: G.STD_PLANES[key].name, plane: key });
 const ORIGIN_POSE = { p: [0, 0, 0], q: new THREE.Quaternion() };
+// A component's own planes and origin (its part's Front, Top and Right planes and origin, or a sub-assembly's), as
+// mate references in its own coordinates, so they move with it (GitHub issue 27). In the view, plane id 'comp|key'.
+export const compPlaneRef = (comp, key) => (key === 'origin'
+  ? { comp, kind: 'point', p: [0, 0, 0], what: 'Origin', cplane: 'origin', gi: `${comp}:origin` }
+  : { comp, kind: 'plane', p: [0, 0, 0], n: G.STD_PLANES[key].n.slice(), what: G.STD_PLANES[key].name, cplane: key, gi: `${comp}:plane:${key}` });
 
 // Solve the mates: components not fixed (and not pinned) move as little as they must. Returns { ok, residual }.
 // Component patterns (doc.compPatterns: { id, name, kind: 'linear' | 'circular' | 'mirror', seeds: [component ids],
@@ -1372,7 +1377,7 @@ export class AssemblyEditor {
       return { comp: ch.comp.id, kind: 'face', what: 'Face', face: ch.hit.face, ...subOf(l), gi };
     }
     if (ch && !forMate && allows('body')) return { kind: 'comp', comp: ch.comp.id };
-    if (allows('plane') && !ch) { const ph = this.vp.pickPlane(e); if (ph && G.STD_PLANES[ph.id]) return { ...originRef(ph.id), gi: 'plane:' + ph.id }; }
+    if (allows('plane') && !ch) { const ph = this.vp.pickPlane(e); if (ph && G.STD_PLANES[ph.id]) return { ...originRef(ph.id), gi: 'plane:' + ph.id }; const cp = ph && this.compPlaneOf(ph.id); if (cp) return cp; }
     return null;
   }
   // ---------------------------------------------------------------- Measure (the app's Measure panel, on components)
@@ -1402,7 +1407,12 @@ export class AssemblyEditor {
     const ch = this.compAt(e);
     if (ch && allows('body') && !allows('face')) return { kind: 'body', comp: ch.comp.id, label: ch.comp.name };
     if (ch && allows('face')) { const l = this._leaves[ch.leaf]; return { kind: 'face', p: ch.hit.point.toArray(), comp: path(l), label: `Face of ${leafName(l)}` }; }
-    if (allows('plane') && !ch) { const ph = this.vp.pickPlane(e); if (ph && G.STD_PLANES[ph.id]) { const fr = G.stdFrame(ph.id); return { kind: 'plane', o: fr.o.toArray(), n: fr.n.toArray(), label: G.STD_PLANES[ph.id].name }; } }
+    if (allows('plane') && !ch) {
+      const ph = this.vp.pickPlane(e);
+      if (ph && G.STD_PLANES[ph.id]) { const fr = G.stdFrame(ph.id); return { kind: 'plane', o: fr.o.toArray(), n: fr.n.toArray(), label: G.STD_PLANES[ph.id].name }; }
+      const cp = ph && this.compPlaneOf(ph.id), w = cp && this.worldRef(cp);
+      if (w) return { kind: 'plane', o: w.p, n: w.n, label: this.refLabel(cp) };
+    }
     return null;
   }
   async measureClick(e) {
@@ -1557,6 +1567,54 @@ export class AssemblyEditor {
     this.select(refs.length ? { kind: 'refs', refs } : null);
     if (refs.length) this.app.status(refs.length === 1 ? `${this.refLabel(r)} selected — right-click for more, or M to mate it.` : `${refs.length} selected — M mates the first two.`);
   }
+  // a plane or origin clicked in the tree: into the mate being made, else selected (Ctrl adds); right-click (no
+  // event): selected only when no mate is being made
+  treePick(r, e) {
+    if (this.pm) { if (e) this.pmPick(r); return; }
+    this.pickRef(r, !!(e && (e.ctrlKey || e.metaKey)));
+  }
+  // a plane in the view ('comp|key') as the component's plane reference
+  compPlaneOf(id) {
+    const i = String(id).lastIndexOf('|');
+    if (i < 0) return null;
+    const comp = id.slice(0, i), key = id.slice(i + 1);
+    return this.comp(comp) && G.STD_PLANES[key] ? compPlaneRef(comp, key) : null;
+  }
+  // a component's plane where it is shown (with its exploded-view offset): a frame
+  compPlaneFrame(c, key, offs = null) {
+    let ps = poseOf(c);
+    const o = offs?.get(c.id);
+    if (o) ps = { p: add(ps.p, o), q: ps.q };
+    const S = G.STD_PLANES[key], V = (x) => new THREE.Vector3(...x);
+    return { o: V(toWorld(ps, [0, 0, 0])), u: V(dirWorld(ps, S.u)), v: V(dirWorld(ps, S.v)), n: V(dirWorld(ps, S.n)) };
+  }
+  setCompPlaneShown(c, key, on) {
+    for (const k of key === 'all' ? Object.keys(G.STD_PLANES) : [key]) { c.planeVis ||= {}; if (on) c.planeVis[k] = true; else delete c.planeVis[k]; }
+    if (c.planeVis && !Object.keys(c.planeVis).length) delete c.planeVis;
+    this.dirty = true;
+    this.app.updateTitle();
+    this.updatePlanes();
+    this.renderTree();
+  }
+  // A component held to the assembly's origin: its Front, Top and Right planes made coincident with the assembly's
+  // (each the way round it is nearest now), and it floated so they place it.
+  mateToOrigin(id) {
+    const c = this.comp(id);
+    if (!c) return;
+    this.begin();
+    const ps = poseOf(c);
+    for (const key of Object.keys(G.STD_PLANES)) {
+      const a = compPlaneRef(c.id, key), b = originRef(key);
+      if (this.doc.mates.some((m) => m.type === 'coincident' && [[m.a, m.b], [m.b, m.a]].some(([x, y]) => x.comp === c.id && x.cplane === key && y.comp === ORIGIN && y.plane === key))) continue;
+      const k = this.doc.mates.filter((x) => x.type === 'coincident').length + 1;
+      const { gi, ...ra } = a; void gi;
+      this.doc.mates.push({ id: this.uid('m'), name: `${MATE_TYPES.coincident.label}${k}`, type: 'coincident', a: ra, b, align: dot(dirWorld(ps, a.n), b.n) >= 0 ? 1 : -1, side: 1, value: null });
+    }
+    c.fixed = false;
+    this.solve();
+    this.change(`${c.name}: its Front, Top and Right planes mated to the assembly's.`);
+  }
+
   // the component a selection is on (a component, or the first face / edge / vertex's)
   selComp() {
     if (this.sel?.kind === 'comp') return this.comp(this.sel.id);
@@ -1577,7 +1635,7 @@ export class AssemblyEditor {
     const w = this.worldRef(r);
     if (!w?.n) return null;
     const v = (x) => new THREE.Vector3(...x);
-    return { plane: 'custom', custom: { o: v(w.p), n: v(w.n).normalize(), name: `${this.comp(r.comp)?.name || 'Component'}: face` } };
+    return { plane: 'custom', custom: { o: v(w.p), n: v(w.n).normalize(), name: `${this.comp(r.comp)?.name || 'Component'}: ${r.cplane ? r.what : 'face'}` } };
   }
 
   worldRef(r) {
@@ -1855,7 +1913,22 @@ export class AssemblyEditor {
       if (!(this.planeShown(key) || this.pm || on.has(key) || hover === key)) continue;
       list.push({ id: key, name: G.STD_PLANES[key].name, frame: G.stdFrame(key), state: on.has(key) ? 'selected' : hover === key ? 'hover' : 'normal' });
     }
-    const sig = JSON.stringify(list.map((p) => p.id + p.state));
+    // (each component's own planes: shown from their eyes in the tree, or while selected, in the mate being made or
+    // under the cursor, where the component is)
+    const cOn = new Set(refs.filter((r) => r.cplane && r.kind === 'plane').map((r) => `${r.comp}|${r.cplane}`));
+    const cHover = this.hoverRef?.cplane ? `${this.hoverRef.comp}|${this.hoverRef.cplane}` : String(this.hoverPlane || '').includes('|') ? this.hoverPlane : null;
+    let offs = null;
+    for (const c of this.doc.components) {
+      if (this.eff(c).suppressed) continue;
+      for (const key of Object.keys(G.STD_PLANES)) {
+        const id = `${c.id}|${key}`;
+        if (!(c.planeVis?.[key] || cOn.has(id) || cHover === id)) continue;
+        offs ||= this.offsets();
+        const frame = this.compPlaneFrame(c, key, offs);
+        list.push({ id, name: `${G.STD_PLANES[key].name} (${c.name})`, frame, displayAnchor: frame.o.toArray(), size: Math.max(30, this.itemSize(c.id) * 1.1), state: cOn.has(id) ? 'selected' : cHover === id ? 'hover' : 'normal' });
+      }
+    }
+    const sig = JSON.stringify(list.map((p) => p.id + p.state + (p.size ? [p.size, ...p.frame.o.toArray(), ...p.frame.n.toArray(), ...p.frame.u.toArray()].map((x) => x.toFixed(4)).join() : '')));
     if (sig !== this._planeSig || this.vp.planeGroup.children.length !== list.length) { this._planeSig = sig; this.vp.setPlanes(list); }
   }
 
@@ -1875,7 +1948,7 @@ export class AssemblyEditor {
     let hoverFace = null, hoverEdges = [], hoverPt = null;
     const hr = this.hoverRef && !refs.some((x) => this.sameRef(x, this.hoverRef)) ? this.hoverRef : null;
     for (const r of [...refs, ...(hr ? [hr] : [])]) {
-      if (r.comp === ORIGIN) continue; // (planes are drawn by updatePlanes)
+      if (r.comp === ORIGIN || (r.cplane && r.kind === 'plane')) continue; // (planes are drawn by updatePlanes)
       if (bi(r.comp) < 0) continue;
       const li = this.leafOf(r), isHover = r === hr;
       if (r.face !== undefined) { const fi = li >= 0 && view.faceInfo(li, r.face); if (fi) { if (isHover) hoverFace = fi; else faceInfos.push(fi); } }
@@ -2659,6 +2732,8 @@ export class AssemblyEditor {
       ...(sub ? [c.flexible ? { label: 'Make Rigid', icon: 'fix', action: () => this.setFlexible(c.id, false) } : { label: 'Make Flexible', icon: 'float', action: () => this.setFlexible(c.id, true) }] : []),
       ...(sub ? [] : [{ label: 'Edit in Context…', icon: 'part', action: () => this.editInContext(c.id) }]),
       { label: 'Mate…', icon: 'mate', action: () => this.startMate() },
+      { label: 'Mate to Origin', icon: 'mate', action: () => this.mateToOrigin(c.id) },
+      Object.keys(G.STD_PLANES).every((k) => c.planeVis?.[k]) ? { label: 'Hide Its Planes', icon: 'hide', action: () => this.setCompPlaneShown(c, 'all', false) } : { label: 'Show Its Planes', icon: 'plane', action: () => this.setCompPlaneShown(c, 'all', true) },
       'sep',
       c.fixed ? { label: 'Float', icon: 'float', action: () => this.setFixed(c.id, false) } : { label: 'Fix', icon: 'fix', action: () => this.setFixed(c.id, true) },
       this.eff(c).hidden ? { label: 'Show', icon: 'show', action: () => this.setHidden(c.id, false) } : { label: 'Hide', icon: 'hide', action: () => this.setHidden(c.id, true) },
@@ -3522,7 +3597,7 @@ export class AssemblyEditor {
         // (the planes' axes in the assembly's up axis; the Origin: which, changed from its menu)
         sub: plane ? W.stdPlaneAxes(key) : W.getUp() === 'z' ? 'Z up' : 'Y up',
         selected: selRef(key),
-        onClick: () => this.pickRef({ ...originRef(key), gi: 'plane:' + key }),
+        onClick: (ev) => this.treePick({ ...originRef(key), gi: 'plane:' + key }, ev),
         onHover: plane ? (on) => { this.hoverPlane = on ? key : null; this.updatePlanes(); } : null,
         vis: plane ? { on: shown, toggle: () => this.setPlaneShown(key, !shown) } : null,
         menu: () => [
@@ -3562,6 +3637,28 @@ export class AssemblyEditor {
         row({ ic: iconFor(f), label: f.name, depth, cls: (f.suppressed ? 'suppressed' : '') + (f.type === 'import' && f.context ? ' hidden-item' : ''), title: `${f.name} (a feature of ${p.name}): double-click to edit the part`, onDbl: edit, featureOf: p.id });
       }
     };
+    // a component's own planes and origin, under it (select them, mate to them, show or hide them: GitHub issue 27)
+    const planeRows = (c, depth) => {
+      for (const key of [...Object.keys(G.STD_PLANES), 'origin']) {
+        const plane = key !== 'origin', shown = plane && !!c.planeVis?.[key], ref = compPlaneRef(c.id, key);
+        const picked = (this.pm ? this.pm.picks : this.sel?.kind === 'refs' ? this.sel.refs : []).some((r) => this.sameRef(r, ref));
+        const n = row({
+          ic: plane ? 'plane' : 'origin', label: plane ? G.STD_PLANES[key].name : 'Origin', depth, cls: plane && !shown ? 'hidden-item' : '',
+          title: `${c.name}'s own ${plane ? G.STD_PLANES[key].name : 'origin'}: it moves with it. Click it to select it, or to mate it while making a mate.`,
+          selected: picked,
+          onClick: (e) => this.treePick(ref, e),
+          onHover: plane ? (on) => { this.hoverPlane = on ? `${c.id}|${key}` : null; this.updatePlanes(); } : null,
+          vis: plane ? { on: shown, toggle: () => this.setCompPlaneShown(c, key, !shown) } : null,
+          menu: () => [
+            { label: 'Mate…', icon: 'mate', key: 'M', action: () => this.startMate() },
+            { label: 'Mate to Origin', icon: 'mate', action: () => this.mateToOrigin(c.id) },
+            ...(plane ? [{ label: 'Normal To', icon: 'normalTo', action: () => this.vp.normalTo(this.compPlaneFrame(c, key)) },
+              shown ? { label: 'Hide', icon: 'hide', action: () => this.setCompPlaneShown(c, key, false) } : { label: 'Show', icon: 'show', action: () => this.setCompPlaneShown(c, key, true) }] : []),
+          ],
+        });
+        n.dataset.compPlane = `${c.id}|${key}`;
+      }
+    };
     const viewMates = this.view().mates;
     for (const c of [...this.doc.components].sort((x, y) => !!y.envelope - !!x.envelope)) {
       const e = this.eff(c), p = this.part(c.part);
@@ -3570,7 +3667,7 @@ export class AssemblyEditor {
       const dof = c.flexible ? [...this.dofs].reduce((t, [id, d]) => t + (ofC(id) ? d : 0), 0) : this.dofs.get(c.id) || 0;
       const mated = viewMates.some((m) => !m.suppressed && (ofC(m.a.comp) || ofC(m.b.comp)));
       const prefix = e.suppressed ? '' : c.fixed ? '(f) ' : dof > 0 || !mated ? '(-) ' : '';
-      const isSub = this.isSub(p), open = this._openSubs.has(c.id), has = isSub || featureRowsOf(p).length;
+      const isSub = this.isSub(p), open = this._openSubs.has(c.id), has = !e.suppressed || isSub || featureRowsOf(p).length;
       row({
         ic: isSub ? 'assembly' : 'component', label: prefix + c.name, depth: 1, cls: (e.hidden ? 'hidden-item' : '') + (e.suppressed ? ' suppressed' : ''),
         twisty: has ? (open ? '▼' : '▶') : '', onTwisty: has ? () => { if (open) this._openSubs.delete(c.id); else this._openSubs.add(c.id); this.renderTree(); } : null,
@@ -3582,6 +3679,7 @@ export class AssemblyEditor {
         menu: () => this.compMenu(c),
         vis: e.suppressed ? null : { on: !e.hidden, toggle: () => this.setHidden(c.id, !e.hidden) },
       });
+      if (open && !e.suppressed) planeRows(c, 2);
       if (isSub && open) subRows(p.doc, e.config, c, c.id, 2);
       else if (open) featureRows(p, 2, () => this.editPart(c.id));
     }

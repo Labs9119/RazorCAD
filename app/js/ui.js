@@ -701,11 +701,12 @@ const PM_SCHEMAS = {
     },
     {
       title: 'Corners', fields: [
-        { key: 'corner', type: 'select', label: 'Where these flanges meet', options: [['square', 'Corner to corner (square ends)'], ['butt', 'Mitred (meet on the diagonal)'], ['closed', 'Overlap (one covers the other\'s end)'], ['open', 'Open corner']] },
+        { key: 'corner', type: 'select', label: 'Where the flanges meet', options: [['square', 'Corner to corner (square ends)'], ['butt', 'Mitred (meet on the diagonal)'], ['closed', 'Overlap (one covers the other\'s end)'], ['open', 'Open corner']] },
         { key: 'cornerGap', type: 'expr', label: 'Gap', unit: 'mm', show: (f) => f.corner !== 'open' },
         { key: 'cornerBend', type: 'select', label: 'Bend region', options: [['vcut', 'V cutout (as formed from the flat; lens-shaped opening)'], ['mitre', 'Closed (the bends meet on the diagonal)']], show: (f) => f.corner === 'closed' },
         { key: 'cornerSwap', type: 'check', label: 'Swap which flange covers the other', show: (f) => f.corner === 'closed' },
-        { key: 'cHint', type: 'hint', show: (f) => f.corner !== 'open', text: 'For flanges picked in this feature that meet at a corner. Corner to corner: each runs square up to the other\'s inside face, their inside edges the gap apart, the outside corner left open; the bends end in a V cutout. Mitred: the two meet on the diagonal, the gap apart. Overlap: one runs on to cover the other\'s end (bends included), the other runs up to it, leaving the gap. Flanges at other angles than 90° (leaning in or out) or edges meeting at another angle: the walls are cut back or run on to meet in the same way, and the bends are cut along a line in the flat that keeps them the gap apart, every edge cut square to the sheet (as a laser cuts it).' },
+        { key: 'meetFlanges', type: 'check', label: 'Also where they meet flanges made before', show: (f) => f.corner !== 'open' },
+        { key: 'cHint', type: 'hint', show: (f) => f.corner !== 'open', text: 'For flanges picked in this feature that meet at a corner, and (ticked above) where a flange meets one made in an earlier feature: that one is cut back to this one\'s bend line, as if both were made together, and the corner is made the same way. Corner to corner: each runs square up to the other\'s inside face, their inside edges the gap apart, the outside corner left open; the bends end in a V cutout. Mitred: the two meet on the diagonal, the gap apart. Overlap: one runs on to cover the other\'s end (bends included), the other runs up to it, leaving the gap. Flanges at other angles than 90° (leaning in or out) or edges meeting at another angle: the walls are cut back or run on to meet in the same way, and the bends are cut along a line in the flat that keeps them the gap apart, every edge cut square to the sheet (as a laser cuts it).' },
       ],
     },
     {
@@ -1930,6 +1931,17 @@ export class UI {
     hint(ua, 'New parts and assemblies start in these units.');
     ua.appendChild(this.row('Up axis', select([['y', 'Y up (Top plane XZ, Front XY)'], ['z', 'Z up (Top plane XY, Front XZ)']], W.getUp(), (v) => a.setUpAxis(v))));
     hint(ua, a.mode === 'drawing' && a.drawing?.doc?.kind !== 'assembly' ? 'For new parts.' : `For ${what}, and for new parts.`);
+    // (each tool's last settings: GitHub issue 28)
+    const tm = section('Tools');
+    {
+      const box = check('Remember each tool\'s last settings', this.prefs?.rememberTools !== false, (on) => { setPref('rememberTools', on, true); });
+      box.dataset.rememberTools = '';
+      tm.appendChild(box);
+      const forget = el('button', { class: 'pm-btn', 'data-forget-tools': '', onclick: () => { a.toolMemory?.forget(); forget.disabled = true; a.status('Each tool starts with its own settings again.'); } }, esc(tr('Forget Them')));
+      forget.disabled = !a.toolMemory?.count();
+      tm.appendChild(el('div', { class: 'settings-btns' })).appendChild(forget);
+      hint(tm, 'A new feature starts with the options its tool was last used with (end condition, direction, depth, sizes and the ticks), each tool its own, Extrude Cut apart from Extrude. What it was made on (sketch, faces, edges) is picked each time, and a value written as an expression is not kept.');
+    }
     const sv = section('Saving');
     sv.appendChild(this.row('Auto-save', select([[0, 'Off'], [20, 'Every 20 seconds'], [60, 'Every minute'], [300, 'Every 5 minutes']], this.prefs?.autosaveSec ?? 20, (v) => {
       setPref('autosaveSec', +v, 20);

@@ -6,6 +6,37 @@ Detailed status of the change-request documents: `Change requests\Progress.md`.
 
 ---
 
+## 2026-12-02 11:19 — Each tool's last settings; edge flanges added one at a time meet at mitred corners
+
+- **Each tool's last settings (GitHub issue 28):** a new feature starts with the options its tool was last used with
+  (end condition, reverse direction, depth, sizes, angles, ticks), kept when a feature of that kind is accepted; each
+  tool its own, Extrude Cut apart from Extrude. Not kept: what it is made on (sketch, faces, edges, bodies, planes),
+  thin and merge, end conditions that need something picked, values written as expressions. Settings ▸ General ▸
+  Tools: Remember each tool's last settings (on), Forget Them (toolmemory.js; main.js startFeature / okPM).
+- **Edge flanges added one at a time (GitHub issue 29):** an edge flange whose edge ends at a flange made in an
+  earlier feature now meets it as two flanges picked together do: the earlier one is cut back to the new one's bend
+  line and the corner is closed as chosen (corner to corner, mitred on the diagonal, overlap), at 90° and leaning in
+  or out. Before, the second flange stopped short of the first with a relief notch and no corner could be closed.
+  Edge Flange ▸ Corners ▸ Also where they meet flanges made before (on for new flanges; parts made before keep their
+  shape). A flange folded the other way is left alone (sheetmetal.js addFlanges meetEarlier, closedCorner need).
+- Tests: tool-memory, sheet-flange-meets-earlier.
+
+---
+
+## 2026-12-01 13:39 — A component's own planes and origin, for mates
+
+- **Component planes (GitHub issue 27):** each component lists its part's Front, Top and Right Planes and Origin (a
+  sub-assembly's own, for a sub-assembly) under it in the assembly tree. They are mate references in the component's
+  own coordinates, so they move with it: select them, mate them to the assembly's planes or to other components, show
+  them from their eyes (drawn where the component is, sized to it, and pickable in the view), Normal To, Measure.
+  While a mate is being made, a click on a plane in the tree (a component's or the assembly's own) goes into the mate.
+- **Mate to Origin:** right-click a component (or one of its planes): its three planes made coincident with the
+  assembly's, each the way round it is nearest, and the component floated; the first component held square at the
+  origin by mates rather than by Fix.
+- Test: component-origin-planes.
+
+---
+
 ## 2026-11-29 08:19 — New Part in place, mouse-only navigation, 3D mice, Z up in assemblies, mate values typed, kernels on little memory
 
 - **New Part in place (GitHub issue 21):** Assembly tab ▸ New Part (and Insert ▸ New Part) makes an empty part fixed at

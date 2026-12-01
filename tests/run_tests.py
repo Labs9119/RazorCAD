@@ -334,7 +334,9 @@ def main():
             # (the browser's "Failed to load resource" doesn't say which: the address too)
             page.on('response', lambda r: console_errors.append(f'{tag}  ({r.status} for {r.url})') if r.status >= 400 and not (r.status == 404 and font_probe(r.url)) else None)
             # (a fresh browser is a first run: no Getting Started Tour over the tests)
-            page.add_init_script("try { const p = JSON.parse(localStorage.getItem('razorcad.prefs') || '{}'); p.tourDone = true; localStorage.setItem('razorcad.prefs', JSON.stringify(p)); } catch (e) {}")
+            # (each tool's last settings off: a feature accepted in one test would start the next one's otherwise;
+            # tool-memory turns it on for itself)
+            page.add_init_script("try { const p = JSON.parse(localStorage.getItem('razorcad.prefs') || '{}'); p.tourDone = true; p.rememberTools = false; delete p.toolMemory; localStorage.setItem('razorcad.prefs', JSON.stringify(p)); } catch (e) {}")
             page.goto(url)
             return page
 

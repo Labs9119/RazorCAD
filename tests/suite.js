@@ -5140,6 +5140,147 @@ const UI = {
     return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'reports read; push sideways pans, forward zooms in, a twist turns; at rest nothing moves; in Settings ▸ Display' };
   },
 
+  // A component's own planes and origin (GitHub issue 27): under it in the tree, shown where it is, mated to the
+  // assembly's planes from the tree while a mate is made, and Mate to Origin holding it square at the origin
+  async 'component-origin-planes'() {
+    const a = window.app, bad = [];
+    try {
+      const p = M.newDoc(); p.name = 'Block';
+      const s = M.createFeature(p, 'sketch', { plane: { ref: 'front' } });
+      const pts = [[0, 0], [40, 0], [40, 20], [0, 20]];
+      Object.assign(s, { points: pts.map(([x, y], i) => ({ id: 'p' + (i + 1), x, y })), curves: pts.map((_, i) => ({ id: 'c' + (i + 1), type: 'line', p1: 'p' + (i + 1), p2: 'p' + ((i + 1) % 4 + 1), construction: false })), constraints: [] });
+      p.features.push(s, M.createFeature(p, 'extrude', { sketch: s.id, depth: 10 }));
+      a.newAssembly(); await wait(400); closeModals();
+      const asm = a.drawing;
+      const pid = asm.addPart(p, null, null);
+      await asm.addComponent(pid); await asm.addComponent(pid);
+      const c2 = asm.doc.components[1];
+      // (the second one floating, moved and turned 20° about the up axis)
+      const h = (20 * Math.PI) / 360;
+      Object.assign(c2, { fixed: false, pos: [70, 15, -25], rot: [0, Math.sin(h), 0, Math.cos(h)] });
+      asm.updateGeometry(); asm.flushGeometry?.();
+      asm._openSubs.add(c2.id); asm.renderTree();
+      const rowOf = (key) => document.querySelector(`#tree [data-comp-plane="${c2.id}|${key}"]`);
+      if (!['front', 'top', 'right', 'origin'].every(rowOf)) bad.push('its planes and origin are not under the component in the tree');
+      // (shown from its eye: where the component is)
+      rowOf('front')?.querySelector('.tvis')?.click();
+      const vis = (a.viewport.planeVis || []).find((x) => x.id === `${c2.id}|front`);
+      if (!vis) bad.push('its Front Plane was not shown from its eye');
+      else if (vis.frame.o.distanceTo(new a.viewport.camera.position.constructor(70, 15, -25)) > 1e-6) bad.push(`its Front Plane is not at the component: ${vis.frame.o.toArray()}`);
+      if (asm.compPlaneOf(`${c2.id}|front`)?.cplane !== 'front') bad.push('a component plane in the view is not a mate reference');
+      // (a mate made from the tree: its Front Plane, then the assembly's)
+      asm.startMate(); await wait(30);
+      rowOf('front').click();
+      const asmFront = [...document.querySelectorAll('#tree .tn')].find((n) => n.querySelector('.tl')?.textContent === 'Front Plane' && !n.dataset.compPlane);
+      asmFront?.click();
+      const pk = asm.pm?.picks || [];
+      if (pk.length !== 2 || pk[0].cplane !== 'front' || pk[1].plane !== 'front') bad.push(`tree picks in a mate: ${JSON.stringify(pk.map((r) => r.what))}`);
+      if (asm.pm?.type !== 'coincident') bad.push(`the mate offered: ${asm.pm?.type}`);
+      asm.okMate(); asm.cancelMate(true);
+      const m1 = asm.doc.mates.find((m) => m.a.comp === c2.id && m.a.cplane === 'front');
+      if (!m1) bad.push('no mate on its Front Plane');
+      if (Math.abs(c2.pos[2]) > 1e-4) bad.push(`its Front Plane is not on the assembly's: z ${c2.pos[2]}`);
+      // (Mate to Origin: the other two, and it lands square at the origin)
+      asm.mateToOrigin(c2.id);
+      const n = asm.doc.mates.filter((m) => m.a.comp === c2.id && m.a.cplane).length;
+      if (n !== 3) bad.push(`Mate to Origin left ${n} plane mates (not 3)`);
+      const q = new a.viewport.camera.quaternion.constructor(...c2.rot).normalize();
+      if (Math.hypot(...c2.pos) > 1e-4 || q.angleTo(new a.viewport.camera.quaternion.constructor()) > 1e-4) bad.push(`not square at the origin: ${c2.pos.map((x) => x.toFixed(4))}, ${q.angleTo(new a.viewport.camera.quaternion.constructor()).toFixed(5)} rad`);
+      if (!c2.planeVis?.front) bad.push('the plane shown was not kept with the component');
+    } catch (e) { bad.push(e.message); } finally { closeModals(); }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: "planes and origin under the component, shown where it is, mated to the assembly's from the tree; Mate to Origin squares it at the origin" };
+  },
+
+  // Each tool's last settings (GitHub issue 28): an Extrude Cut accepted with Blind, 7 deep and reversed, the next
+  // Extrude Cut starts so (on its own sketch), an Extrude doesn't; an expression isn't kept; off in Settings: none
+  async 'tool-memory'() {
+    const a = window.app, S = await import('/js/sketchmodel.js'), TM = await import('/js/toolmemory.js'), bad = [];
+    const done = () => until(() => !a.kernel.pending, 60000, 50);
+    const keep = JSON.stringify(a.ui.prefs || {});
+    try {
+      a.ui.prefs ||= {}; delete a.ui.prefs.toolMemory; delete a.ui.prefs.rememberTools;
+      await a.newDocument?.(); closeModals();
+      const d = M.newDoc(), s = M.createFeature(d, 'sketch', { plane: { ref: 'top' } });
+      const q = [[-50, -30], [50, -30], [50, 30], [-50, 30]].map(([u, v]) => S.addPoint(s, u, v)); q.forEach((p, i) => S.addLine(s, p, q[(i + 1) % 4]));
+      const hole = (x, r) => { const k = M.createFeature(d, 'sketch', { plane: { ref: 'front' } }); S.addCircle(k, S.addPoint(k, x, 10), r); return k; };
+      const c1 = hole(0, 5);
+      d.features.push(s, M.createFeature(d, 'extrude', { sketch: s.id, depth: 20 }), c1);
+      await a.setDoc(d); await done();
+      a.startFeature('extrude', 'cut'); await done();
+      let f = a.pm?.feature;
+      if (f?.end !== 'through2') bad.push(`a first Extrude Cut started with ${f?.end}, not Through All`);
+      Object.assign(f, { end: 'blind', depth: 7, reverse: true });
+      await a.okPM(); await done();
+      const m = a.ui.prefs.toolMemory?.['extrude:cut'];
+      if (!m || m.end !== 'blind' || m.depth !== 7 || m.reverse !== true) bad.push(`kept: ${JSON.stringify(m)}`);
+      if (m && ['profiles', 'sketch', 'op', 'name', 'thin'].some((k) => k in m)) bad.push(`kept what it was made on: ${Object.keys(m)}`);
+      // (the next Extrude Cut, on another sketch)
+      const c2 = hole(25, 4); a.doc.features.push(c2); await a.rebuild(); await done();
+      a.startFeature('extrude', 'cut'); await done();
+      f = a.pm?.feature;
+      if (f?.end !== 'blind' || f?.depth !== 7 || f?.reverse !== true) bad.push(`the next Extrude Cut: ${f?.end} ${f?.depth} ${f?.reverse}`);
+      if (!JSON.stringify(f?.profiles || []).includes(c2.id)) bad.push(`the next Extrude Cut is not on its own sketch: ${JSON.stringify(f?.profiles)}`);
+      a.cancelPM(); await done();
+      // (an Extrude: its own)
+      a.startFeature('extrude'); await done();
+      if (a.pm?.feature?.depth === 7 || a.pm?.feature?.reverse) bad.push('an Extrude took the Extrude Cut\'s settings');
+      a.cancelPM(); await done();
+      // (an expression, an end that needs a face: not kept)
+      const k2 = TM.settingsOf({ ...M.createFeature(M.newDoc(), 'extrude', {}), depth: 'W / 2', end: 'upToSurface', end2: 'upToNext' });
+      if ('depth' in k2 || 'end' in k2 || k2.end2 !== 'upToNext') bad.push(`an expression or an Up To Surface kept: ${JSON.stringify(k2)}`);
+      // (off in Settings: nothing recalled)
+      a.ui.showSettings('general'); await wait(80);
+      const box = document.querySelector('[data-remember-tools] input');
+      if (!box) bad.push('no setting for it');
+      else { box.checked = false; box.dispatchEvent(new Event('change')); }
+      if (Object.keys(a.toolMemory.recall('extrude', 'cut')).length) bad.push('turned off, it still gave settings');
+      closeModals();
+    } catch (e) { bad.push(e.message); } finally { a.ui.prefs = JSON.parse(keep); a.ui.savePrefs(); closeModals(); }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'an Extrude Cut started as the last (Blind 7, reversed) on its own sketch; an Extrude its own; expressions and picked ends not kept; off: none' };
+  },
+
+  // A flange added next to one made before (GitHub issue 29): the corner between them made as for two flanges made
+  // together (corner to corner, mitred, overlapped; at 90° and leaning out at 45°), in either order; older parts as
+  // they were; a flange folded down left alone
+  async 'sheet-flange-meets-earlier'() {
+    const S = await import('/js/sketchmodel.js'), { KernelClient } = await import('/js/kernelclient.js');
+    const k = new KernelClient({ threads: 1 }), bad = [];
+    await k.ready;
+    const mk = (flanges, after) => {
+      const doc = M.newDoc(), sk = M.createFeature(doc, 'sketch', { plane: { ref: 'top' } });
+      const p = [[-50, -30], [50, -30], [50, 30], [-50, 30]].map((q) => S.addPoint(sk, ...q)); p.forEach((id, i) => S.addLine(sk, id, p[(i + 1) % 4]));
+      doc.features.push(sk, M.createFeature(doc, 'smBase', { sketch: sk.id, thickness: 2, radius: 2, kFactor: 0.44 }));
+      for (const f of flanges) doc.features.push(M.createFeature(doc, 'smFlange', { length: 20, angle: 90, lengthRef: 'outer', position: 'inside', ...f }));
+      after?.(doc);
+      return doc;
+    };
+    const vol = (b) => { const V = b.vertices, I = b.triangles; let s = 0; for (let i = 0; i < I.length; i += 3) { const a = I[i] * 3, c = I[i + 1] * 3, d = I[i + 2] * 3; s += V[a] * (V[c + 1] * V[d + 2] - V[c + 2] * V[d + 1]) - V[a + 1] * (V[c] * V[d + 2] - V[c + 2] * V[d]) + V[a + 2] * (V[c] * V[d + 1] - V[c + 1] * V[d]); } return s / 6; };
+    const build = async (fl, after) => { const r = await k.rebuild(mk(fl, after)); return { v: r.body ? vol(r.body) : NaN, err: r.errors.map((e) => e[1]).join('; '), corners: Object.values(r.notes || {}).join(',') }; };
+    const E = [{ p: [0, 2, 30] }, { p: [50, 2, 0] }, { p: [0, 2, -30] }, { p: [-50, 2, 0] }];
+    try {
+      for (const corner of ['butt', 'square', 'closed']) for (const angle of [90, 45]) {
+        const same = await build([{ edges: E.slice(0, 2), corner, angle }]);
+        const sep = await build([{ edges: [E[0]], angle }, { edges: [E[1]], corner, angle }]);
+        const rev = await build([{ edges: [E[1]], angle }, { edges: [E[0]], corner, angle }]);
+        // (an overlap: the flange made first covers the other's end, as the first picked does in one feature)
+        const sameRev = await build([{ edges: [E[1], E[0]], corner, angle }]);
+        if (same.err || sep.err || rev.err) bad.push(`${corner} ${angle}°: ${same.err} ${sep.err} ${rev.err}`);
+        else if (Math.abs(same.v - sep.v) > 0.05 || Math.abs(sameRev.v - rev.v) > 0.05 || !/1 corner/.test(sep.corners)) bad.push(`${corner} ${angle}°: one feature ${same.v.toFixed(2)}, one after the other ${sep.v.toFixed(2)}; the other way round ${sameRev.v.toFixed(2)} / ${rev.v.toFixed(2)} (${sep.corners})`);
+      }
+      // (a box, four flanges one after another, mitred: as the four together)
+      const box4 = await build([{ edges: E, corner: 'butt' }]), seq4 = await build(E.map((e) => ({ edges: [e], corner: 'butt' })));
+      if (Math.abs(box4.v - seq4.v) > 0.05) bad.push(`four flanges one at a time ${seq4.v.toFixed(2)}, together ${box4.v.toFixed(2)}`);
+      // (an older part: its flange as it was, the earlier flange not cut back)
+      const old = await build([{ edges: [E[0]] }, { edges: [E[1]], corner: 'butt' }], (d) => { delete d.features.at(-1).meetFlanges; });
+      const open = await build([{ edges: [E[0]], corner: 'open' }, { edges: [E[1]], corner: 'open' }]);
+      if (Math.abs(old.v - open.v) > 0.05 || old.corners) bad.push(`an older part changed: ${old.v.toFixed(2)} (open ${open.v.toFixed(2)}) ${old.corners}`);
+      // (a flange folded down next to one folded up: not joined)
+      const down = await build([{ edges: [E[0]], corner: 'butt' }, { edges: [{ p: [50, 0, 0] }], corner: 'butt' }]);
+      if (down.err || down.corners) bad.push(`a flange folded down was joined: ${down.err} ${down.corners}`);
+    } catch (e) { bad.push(e.message); } finally { k.terminate?.(); }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'corner to corner, mitred and overlapped corners (90° and 45°) as for flanges made together, in either order; a box one flange at a time; older parts and a flange folded down as before' };
+  },
+
   // gear and rack-pinion mates, through the assembly solver: gear A (R10) turned 30° turns gear B (R20) −15°,
   // the rack slides 2π·10 · 30/360 = 5.236 mm; then 200° more in four steps (turns past half a turn add up)
   async 'gear-rack-mates'() {

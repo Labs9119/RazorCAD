@@ -1177,8 +1177,9 @@ export class Viewport {
   setPlanes(list) {
     for (const c of [...this.planeGroup.children]) { this.planeGroup.remove(c); c.traverse((o) => o.geometry?.dispose()); }
     this.planeVis = list;
-    const size = this.planeSize();
+    const size0 = this.planeSize();
     for (const p of list) {
+      const size = p.size || size0; // (a component's planes: sized to it)
       const grp = new THREE.Group();
       const m = G.frameMatrix(p.frame);
       grp.matrixAutoUpdate = false;

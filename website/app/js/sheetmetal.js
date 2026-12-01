@@ -1185,6 +1185,35 @@ export function addFlanges(sheet, edges, opts) {
   }
   for (const it of items) { it.s0 += it.i0; it.s1 += it.i1; }
   let region = sheet.region;
+  // (meetEarlier: a flange whose edge ends on the bend line of a flange made before (an edge flange added next to
+  // another, GitHub issue 29): that one cut back there to this one's bend line, as two flanges made together are,
+  // so the corner between them is the same and can be closed, mitred or overlapped. met: the bends cut back)
+  const prior = [...sheet.bends], met = [];
+  if (opts.meetEarlier) {
+    for (const it of items) {
+      if (!(it.dt > 1e-9) || (it.i0 > 1e-9 && it.i1 > 1e-9)) continue;
+      for (const [end, inset] of [[it.pa, it.i0], [it.pb, it.i1]]) {
+        if (inset > 1e-9) continue;
+        for (let j = 0; j < prior.length; j++) {
+          const B = prior[j];
+          // (folded the same way: a flange folded down doesn't meet one folded up)
+          if (B.end || B.up !== it.up || Math.abs(B.e[0] * it.e[1] - B.e[1] * it.e[0]) < 1e-6) continue;
+          if (Math.abs(d2(s2(end, B.p0), B.d)) > tolC) continue;
+          const s = d2(s2(end, B.p0), B.e), atEnd = Math.abs(s - B.w) < tolC, atStart = Math.abs(s) < tolC;
+          if (!atEnd && !atStart) continue;
+          const k = Math.abs(d2(it.d, B.e));
+          if (k < 0.1) continue;
+          const cut = it.dt / k;
+          if (!(cut < B.w - 1e-6)) continue;
+          const from = atEnd ? a2(B.p0, m2(B.e, B.w - cut)) : B.p0;
+          const h = wallHeightAt(region, B, atEnd ? B.w - cut / 2 : cut / 2);
+          region = bop('cut', region, rectFace(from, B.e, B.d, cut, B.ba + h));
+          prior[j] = atEnd ? { ...B, w: B.w - cut } : { ...B, p0: from === B.p0 ? a2(B.p0, m2(B.e, cut)) : from, w: B.w - cut };
+          met.push(B.id);
+        }
+      }
+    }
+  }
   // trim the panels back to the bend lines (over the whole edge, which leaves the corner notches; a flange along part
   // of its edge: over that part only)
   for (const it of items) {
@@ -1192,7 +1221,7 @@ export function addFlanges(sheet, edges, opts) {
     if (it.dt > 1e-9) region = bop('cut', region, rectFace(from, it.e, it.d, wide, -it.dt));
     else if (it.dt < -1e-9) region = bop('fuse', region, rectFace(from, it.e, it.d, wide, -it.dt));
   }
-  const bends = [...sheet.bends];
+  const bends = prior;
   let nextBend = sheet.nextBend || bends.length + 1;
   const added = [];
   for (const it of items) {
@@ -1230,7 +1259,16 @@ export function addFlanges(sheet, edges, opts) {
       region = bop('cut', region, reliefFace(bend, x, dir, Math.max(it.dt, 0), t, rl));
     }
   }
-  return { ...sheet, region, bends, nextBend };
+  return { ...sheet, region, bends, nextBend, ...(met.length ? { met } : {}) };
+}
+
+// How far a bend's wall runs on in the flat (past its bend zone) at s along it (0: none there)
+function wallHeightAt(region, b, s) {
+  const fs = facesOf(region), at = a2(b.p0, m2(b.e, s));
+  if (!faceAt(fs, a2(at, m2(b.d, b.ba + 1e-4)))) return 0;
+  let lo = b.ba, hi = b.ba + 1e4;
+  for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; if (faceAt(fs, a2(at, m2(b.d, m)))) lo = m; else hi = m; }
+  return lo - b.ba + 1e-3;
 }
 
 // Hems: the edge folded back on itself. type: 'closed' (flat on the sheet, a hairline gap), 'open' (gap
@@ -1330,7 +1368,7 @@ export function cornerRelief(sheet, { type = 'rect', size }) {
 // walls' inner edges are the gap apart; the bends always a V cutout).
 // picks: [{ chosen, other }] bend ids of the corners to close (chosen = the flange picked); else every corner.
 // bend: 'vcut' (the bends as formed from the flat, a lens-shaped opening between them) | 'mitre' (closed).
-export function closedCorner(sheet, { gap = 0, swap = false, only = null, quiet = false, type = 'overlap', picks = null, bend = 'vcut' }) {
+export function closedCorner(sheet, { gap = 0, swap = false, only = null, need = null, quiet = false, type = 'overlap', picks = null, bend = 'vcut' }) {
   if (sheet.lofted) throw new Error('Closed corners cannot be added to a lofted bend (its shape comes from the two profiles)');
   const byId = new Map(sheet.bends.map((b) => [b.id, b]));
   let pairs;
@@ -1345,7 +1383,7 @@ export function closedCorner(sheet, { gap = 0, swap = false, only = null, quiet 
       const pr = cornerPairs({ bends: [A, B], t: sheet.t })[0];
       if (pr) pairs.push({ A, B, X: pr.X });
     }
-  } else pairs = cornerPairs(sheet).filter((p) => !only || (only.has(p.A.id) && only.has(p.B.id))).map((p) => (swap ? { A: p.B, B: p.A, X: p.X } : p));
+  } else pairs = cornerPairs(sheet).filter((p) => (!only || (only.has(p.A.id) && only.has(p.B.id))) && (!need || need.has(p.A.id) || need.has(p.B.id))).map((p) => (swap ? { A: p.B, B: p.A, X: p.X } : p));
   if (!pairs.length) {
     if (quiet) return { ...sheet, cornerCount: 0 };
     throw new Error('There is no corner where two flanges meet');
