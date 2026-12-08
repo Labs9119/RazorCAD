@@ -59,5 +59,33 @@ export class ToolMemory {
     this.ui.savePrefs();
   }
   forget() { if (this.ui.prefs?.toolMemory) { delete this.ui.prefs.toolMemory; this.ui.savePrefs(); } }
+  // Named settings of a tool, saved on purpose ("Wall 2 mm, through"): { name: settings }, kept whether or not the
+  // last settings are remembered; Forget Them leaves them.
+  presets(type, op) { const m = this.ui.prefs?.toolPresets?.[memoryKey(type, op)]; return m && typeof m === 'object' ? m : {}; }
+  savePreset(f, op, name) {
+    name = String(name || '').trim();
+    if (!name || !f?.type) return false;
+    const p = (this.ui.prefs ||= {}), key = memoryKey(f.type, op);
+    p.toolPresets = { ...(p.toolPresets || {}), [key]: { ...this.presets(f.type, op), [name]: settingsOf(f) } };
+    this.ui.savePrefs();
+    return true;
+  }
+  deletePreset(type, op, name) {
+    const p = this.ui.prefs, key = memoryKey(type, op);
+    if (!p?.toolPresets?.[key]?.[name]) return;
+    const m = { ...p.toolPresets[key] };
+    delete m[name];
+    if (Object.keys(m).length) p.toolPresets[key] = m; else delete p.toolPresets[key];
+    if (!Object.keys(p.toolPresets).length) delete p.toolPresets;
+    this.ui.savePrefs();
+  }
+  // a preset's settings put on the feature f (only those its kind still has)
+  applyPreset(f, op, name) {
+    const s = this.presets(f.type, op)[name];
+    if (!s) return false;
+    const base = settingsOf({ ...M.createFeature(M.newDoc(), f.type, {}), ...s });
+    Object.assign(f, base);
+    return true;
+  }
   count() { return Object.keys(this.ui.prefs?.toolMemory || {}).length; }
 }

@@ -2681,6 +2681,7 @@ export class Sketcher {
       this.changed();
       if (res && !res.driven) {
         const idx = this.dims.findIndex((x) => x.k.id === res.kept.id);
+        this.freshDim = res.kept.id; // (a dimension just placed: the first one scales the sketch)
         if (idx >= 0) this.openModify(idx);
       }
       return;
@@ -3831,6 +3832,7 @@ export class Sketcher {
 
   // ------------------------------------------------------------ Modify dialog
   openModify(i) {
+    if (this.dims[i]?.k.id !== this.freshDim) this.freshDim = null;
     this.closeModify();
     const dm = this.dims[i];
     if (!dm || dm.preview) return;
@@ -3861,9 +3863,13 @@ export class Sketcher {
         if (!['hdist', 'vdist', 'pointLine', 'arcDist'].includes(k.kind) && v <= 0) throw new Error('Value must be greater than zero');
         if (k.kind === 'arcDist' && v < 0 && (k.cond || 'center') !== 'min') throw new Error('Value must not be negative');
         k.value = lenValue(input.value, U);
+        // (the sketch's first dimension: everything scaled to it first, so the shape drawn keeps its proportions)
+        const scaled = this.scaleToFirstDim(k, dm.value, v);
         let r = this.solve();
+        if (!r.ok && scaled) { scaled.undo(); r = this.solve(); }
         if (!r.ok) r = this.solveInSteps(k, old);
         if (!r.ok) { k.value = old; this.solve(); throw new Error('The sketch cannot be solved with that value'); }
+        this.freshDim = null;
         this.closeModify();
         this.changed();
       } catch (ex) {
@@ -3895,6 +3901,45 @@ export class Sketcher {
     this.redraw();
     this.app.ui.renderPM();
     setTimeout(() => { input.focus(); input.select(); }, 0);
+  }
+
+  // Scale the whole sketch by to / from when k is its first dimension, just placed (no other driving dimension, nothing fixed,
+  // projected, offset, patterned or driven by an equation, and only lines, arcs, circles, ellipses and splines): about
+  // the origin when something is tied to it, else about the middle of the sketch. Off in the sketch's options (kept
+  // with the settings). Returns { undo } when it scaled, else null. (GitHub issue 32)
+  scaleToFirstDim(k, from, to) {
+    const sk = this.f;
+    if (this.app.ui.prefs?.scaleFirstDim === false || k.kind === 'angle' || k.driven || k.id !== this.freshDim) return null;
+    from = Math.abs(from); to = Math.abs(to);
+    if (!(from > 1e-9) || !(to > 1e-9) || Math.abs(to / from - 1) < 1e-9) return null;
+    const NUMERIC = new Set(['fix', 'projected', 'offsetGeometry', 'sketchPattern', 'equation', 'offset', 'block']);
+    for (const c of sk.constraints) {
+      if (c === k) continue;
+      if (c.type === 'dim' && !c.driven) return null;
+      if (NUMERIC.has(c.type)) return null;
+    }
+    const SHAPES = new Set(['line', 'arc', 'circle', 'ellipse', 'earc', 'spline', 'bezier']);
+    if (!sk.curves.length || sk.curves.some((c) => !SHAPES.has(c.type)) || (sk.blocks || []).length || (sk.gearTrains || []).length) return null;
+    const s = to / from, pts = sk.points.filter((p) => p.id !== 'O');
+    if (!pts.length) return null;
+    const onOrigin = sk.constraints.some((c) => (c.refs || []).includes('O'));
+    let cx = 0, cy = 0;
+    if (!onOrigin) {
+      const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
+      cx = (Math.min(...xs) + Math.max(...xs)) / 2; cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    }
+    const was = { pts: pts.map((p) => [p, p.x, p.y]), curves: sk.curves.map((c) => [c, c.r, c.r2]), offs: sk.constraints.map((c) => [c, c.off]) };
+    for (const p of pts) { p.x = cx + (p.x - cx) * s; p.y = cy + (p.y - cy) * s; }
+    for (const c of sk.curves) { if (typeof c.r === 'number') c.r *= s; if (typeof c.r2 === 'number') c.r2 *= s; }
+    for (const c of sk.constraints) if (c.type === 'dim' && typeof c.off === 'number' && c.kind !== 'angle') c.off *= s;
+    this.app.status?.(`Sketch scaled ×${+s.toPrecision(4)} to its first dimension (turn this off in the sketch's options).`);
+    return {
+      undo: () => {
+        for (const [p, x, y] of was.pts) { p.x = x; p.y = y; }
+        for (const [c, r, r2] of was.curves) { if (r !== undefined) c.r = r; if (r2 !== undefined) c.r2 = r2; }
+        for (const [c, off] of was.offs) if (off !== undefined) c.off = off;
+      },
+    };
   }
 
   // Switch a circle/arc dimension between center, minimum and maximum. The geometry stays put;

@@ -5,6 +5,7 @@
 // transparency they have (from an import or their part), and the parts inside sub-assemblies are items too.
 import * as THREE from 'three';
 import { wireColor } from './theme.js';
+import { mainColor } from './appearances.js';
 
 // Edge lines drawn once per instance: three.js instances only meshes, so the lines use their own small shader.
 // (with the section view's clipping)
@@ -24,6 +25,19 @@ void main() {
   gl_FragColor = vec4(color, 1.0);
 #include <colorspace_fragment>
 }`;
+
+// A part's solid bodies for the section view's caps: { geo (its triangles, on the part's own points), color, mat }
+// (surface bodies left out; a mesh without bodies: one, all of it)
+function capBodies(mesh, g) {
+  const tris = mesh.triangles, C = g.geo.getAttribute('color').array, pos = g.geo.getAttribute('position');
+  const list = mesh.bodies?.length ? mesh.bodies.filter((b) => b.kind !== 'surface' && b.triCount) : [{ triStart: 0, triCount: tris.length }];
+  return list.map((b) => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', pos);
+    geo.setIndex(new THREE.BufferAttribute(tris.slice(b.triStart, b.triStart + b.triCount), 1));
+    return { geo, color: mainColor(tris, b.triStart, b.triStart + b.triCount, mesh.vertices, C) ?? new THREE.Color(g.color ?? 0x8ea6c8), mat: b.mat ?? null };
+  });
+}
 
 // A part's mesh on the graphics card, with what picking needs. Its appearances go with it: a colour per vertex
 // (each face's own colour, else its body's, else `color`, the part's), and the triangles of transparent bodies
@@ -105,14 +119,23 @@ export class AssemblyView {
     for (const m of [...this.mats.values(), this.edgeMat]) { m.clippingPlanes = planes; m.clipIntersection = many; m.needsUpdate = true; }
   }
   // each part shown, for the caps: its mesh, where it is used, its colour
+  // What a section view caps: each solid body of each part shown (its own triangles, drawn in every place the part is
+  // used), in the colour most of it is shown in, with its material (for the hatching). GitHub issue 34.
   capSources() {
-    return [...this.batches].filter(([, b]) => b.faces.count).map(([mesh, b]) => ({ geo: this.gpu.get(mesh).geo, instanceMatrix: b.faces.instanceMatrix, count: b.faces.count, color: this.gpu.get(mesh).color ?? 0x8ea6c8 }));
+    const out = [];
+    for (const [mesh, b] of this.batches) {
+      if (!b.faces.count) continue;
+      const g = this.gpu.get(mesh);
+      g.caps ||= capBodies(mesh, g);
+      for (const c of g.caps) out.push({ geo: c.geo, instanceMatrix: b.faces.instanceMatrix, count: b.faces.count, color: c.color, mat: c.mat });
+    }
+    return out;
   }
 
   dispose() {
     this.clearHighlights();
     for (const b of this.batches.values()) this.dropBatch(b);
-    for (const g of this.gpu.values()) { g.geo.disposeBoundsTree?.(); g.geo.dispose(); }
+    for (const g of this.gpu.values()) { g.geo.disposeBoundsTree?.(); g.geo.dispose(); g.caps?.forEach((c) => c.geo.dispose()); }
     for (const m of this.mats.values()) m.dispose();
     this.edgeMat.dispose();
     this.vp.bodyGroup.remove(this.group);
@@ -145,7 +168,7 @@ export class AssemblyView {
     const b = this.batches.get(mesh);
     if (b) { this.dropBatch(b); this.batches.delete(mesh); }
     const g = this.gpu.get(mesh);
-    if (g) { g.geo.disposeBoundsTree?.(); g.geo.dispose(); this.gpu.delete(mesh); }
+    if (g) { g.geo.disposeBoundsTree?.(); g.geo.dispose(); g.caps?.forEach((c) => c.geo.dispose()); this.gpu.delete(mesh); }
   }
 
   // items: one per part shown: { mesh, color (the part's, for bodies without their own), matrix: THREE.Matrix4, hidden }

@@ -39,7 +39,7 @@ import { docVariables, lostFailures } from './dimids.js';
 // sheet metal features (they keep a body's flat pattern up to date)
 // sheet metal features that make new bodies (from sketches)
 const SHEET_NEW = new Set(['smBase', 'smExtrude', 'smLoft', 'smTransition', 'smEndFlange']);
-const SHEET_TYPES = new Set(['smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange']);
+const SHEET_TYPES = new Set(['smReliefPatch', 'smMidSurface', 'smBreakCorner', 'smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange']);
 
 // Crash reports: keep enough of the call stack to see where a deep kernel recursion started.
 Error.stackTraceLimit = 80;
@@ -3616,6 +3616,46 @@ async function rebuild(doc, previewId = null, opts = {}) {
     return v;
   };
   // plane { p, n } from a plane reference or a planar model face ref
+  // An end face picked without a normal (a curved face): the face, or null for a plane or a flat face
+  const curvedEnd = (g) => {
+    if (g.toPlane || !g.toFace || g.toFace.n) return null;
+    const hit = findFaceAny(solids, g.toFace);
+    if (!hit) throw new Error('The end face could not be found in the model');
+    return hit.face.geomType === 'PLANE' ? null : hit;
+  };
+  // A prism run past a curved face cut back to it (or to `off` short of it): split along the face's surface carried on
+  // past its edges (or, failing that, the face as it is), keeping the pieces that start at the sketch plane
+  const upToCurvedFace = (long, face, off, fr, dir, at) => {
+    const oc = R.getOC(), owned = [];
+    try {
+      let base = face;
+      if (Math.abs(off) > 1e-9) {
+        // (offset toward the sketch: the face's normal there decides the sign)
+        const n = unit(vec(face.normalAt(at))), towards = Math.sign(dot(n, mul(fr.n, -dir))) || 1;
+        const sh = offsetFace(face, towards * off); owned.push(sh);
+        base = sh.faces[0];
+        if (!base) throw new Error('The end face could not be offset by that distance');
+      }
+      const tools = [];
+      try {
+        const surface = oc.BRep_Tool.Surface(base.wrapped), mk = new oc.BRepBuilderAPI_MakeFace(surface, 1e-7);
+        try { if (mk.IsDone()) { const t = R.cast(mk.Face()); owned.push(t); tools.push(t); } } finally { mk.delete(); surface.delete(); }
+      } catch { /* (an unbounded surface that cannot be made a face: the face itself) */ }
+      tools.push(base);
+      for (const t of tools) {
+        let pieces;
+        try { pieces = splitBy(long, t); } catch { continue; }
+        if (pieces.length < 2) continue;
+        const h = (sh) => { const b = bbox(sh); let lo = Infinity; for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) lo = Math.min(lo, dir * dot(sub([x, y, z], fr.o), fr.n)); return lo; };
+        const tol = Math.max(1e-4, bbox(long).diag * 1e-6), keep = pieces.filter((p) => h(p) < tol);
+        if (!keep.length || keep.length === pieces.length) continue;
+        let out = keep[0];
+        for (const p of keep.slice(1)) out = out.fuse(p);
+        return out;
+      }
+      throw new Error('The extrusion does not reach the end face: the profile must lie in front of it');
+    } finally { owned.forEach((x) => x.delete?.()); }
+  };
   const resolveSurface = (planeId, faceRef) => {
     if (planeId) { const fr = resolveFrame(planeId); return { p: fr.o, n: fr.n }; }
     if (!faceRef) throw new Error('Select a surface (plane or flat model face)');
@@ -4283,6 +4323,38 @@ async function rebuild(doc, previewId = null, opts = {}) {
   const anyBody = (id) => solids.find((b) => b.id === id) || surfaces.find((b) => b.id === id) || null;
   // ---- sheet metal
   const sheetRecs = () => solids.filter((r) => r.sheet);
+  // a corner gap: in mm, or (unit 'pct') as a share of the thickness t
+  const cornerGap = (f, t, key = 'cornerGap', unitKey = 'cornerGapUnit', pctKey = 'cornerGapPct', dflt = 0.1) => {
+    const g = f[unitKey] === 'pct' ? (ev(f[pctKey] ?? 5) / 100) * t : ev(f[key] == null || f[key] === '' ? dflt : f[key]);
+    if (!(g >= 0)) throw new Error('The corner gap can\'t be negative');
+    return g;
+  };
+  // a cutout in a closed corner's bend region (cornerTreat 'none' | 'circle' | 'u' | 'v' | 'rect')
+  const cornerTreat = (f) => {
+    const type = f.cornerTreat || 'none';
+    if (type === 'none') return null;
+    const size = ev(f.treatSize ?? 4), offset = ev(f.treatOffset ?? 0);
+    if (!(size > 0)) throw new Error('The cutout\'s size must be greater than zero');
+    return { type, size, offset };
+  };
+  // corners picked by a face of a flange next to each (the flange it meets found): { rec, picks }; none: the body's every one
+  const cornerPicks = (faces, whole) => {
+    if (!faces?.length) return { rec: whole(), picks: null };
+    let rec = null;
+    const picks = faces.map((fc, i) => {
+      let best = null;
+      for (const r of sheetRecs()) {
+        if (!r.sheet || r.sheet.flat) continue;
+        const c = SM.cornerAt(r.sheet, fc.p);
+        if (c && (!best || c.dist < best.c.dist)) best = { r, c };
+      }
+      if (!best || best.c.dist > Math.max(0.5, best.r.sheet.t)) throw new Error(`Corner ${i + 1}: click a face of a flange next to a corner`);
+      if (rec && best.r !== rec) throw new Error('Pick corners on one sheet metal body at a time');
+      rec = best.r;
+      return best.c;
+    });
+    return { rec, picks };
+  };
   const sheetOf = (bodyId) => {
     const recs = sheetRecs();
     if (!recs.length) throw new Error('There is no sheet metal body — start with a Base Flange or Convert to Sheet Metal');
@@ -5051,6 +5123,7 @@ async function rebuild(doc, previewId = null, opts = {}) {
           // which way along `axis` a side goes from o: +1 or -1
           const sideDir=(g,axis,o)=>{
             if(g.end==='upToVertex'){const d=dot(sub(resolvePoint(g.toPoint,g.toVertex),o),axis);if(Math.abs(d)<1e-6)throw new Error('The vertex lies in the sketch plane');return Math.sign(d);}
+            if((g.end==='upToSurface'||g.end==='offsetSurface')&&curvedEnd(g)){const d=dot(sub(g.toFace.p,o),axis);if(Math.abs(d)<1e-6)throw new Error('The end face touches the sketch plane where it was picked');return Math.sign(d);}
             if(g.end==='upToSurface'||g.end==='offsetSurface'){const s=resolveSurface(g.toPlane,g.toFace),c=dot(axis,s.n);if(Math.abs(c)<1e-7)throw new Error('The end surface is parallel to the extrusion direction');return Math.sign(dot(sub(s.p,o),s.n)/c)||1;}
             return g.reverse?-1:1;
           };
@@ -5063,6 +5136,7 @@ async function rebuild(doc, previewId = null, opts = {}) {
           };
           const note=(g,key,ref)=>{if(ref)res.features[f.id]={...(res.features[f.id]||{}),[key+(g.refKey||'')]:ref};};
           for (const sourceSection of sections) {
+            if(startMode==='surface'&&[f,second].some(g=>g&&['upToSurface','offsetSurface'].includes(g.end)&&curvedEnd(g)))throw new Error('Up to a curved face needs the extrusion to start at the sketch plane (From: Sketch plane or Offset)');
             let sk=sourceSection;
             const axis=mul(sk.frame.n,sk.extrudeSign);
             if(startMode==='offset'||startSurface&&Math.abs(dot(startSurface.n,axis))>1-1e-7){
@@ -5126,6 +5200,18 @@ async function rebuild(doc, previewId = null, opts = {}) {
                 const d = dot(sub(P, fr.o), fr.n);
                 if (Math.abs(d) < 1e-6) throw new Error('The vertex lies in the sketch plane');
                 z0 = Math.min(0, d); z1 = Math.max(0, d);
+              } else if ((g.end === 'upToSurface' || g.end === 'offsetSurface') && curvedEnd(g)) {
+                // a curved face (cylindrical, spherical, freeform): extruded past it, split along the face carried on
+                // past its edges, and the piece at the profile kept, so the extrusion meets the face all over
+                const hit = curvedEnd(g), off = g.end === 'offsetSurface' ? ev(g.toOffset) * (g.toFlip ? -1 : 1) : 0;
+                note(g, 'toFace', g.toFace);
+                const dir = Math.sign(dot(sub(g.toFace.p, fr.o), fr.n)) || 1, fb = bbox(hit.face);
+                let rProf = sk.reach || 0;
+                for (const r of sk.regions) for (const q of r.outer.poly) rProf = Math.max(rProf, Math.hypot(q[0], q[1]));
+                const L = Math.abs(dot(sub(fb.center, fr.o), fr.n)) + fb.diag + rProf + Math.abs(off) + 10;
+                let long = profileSolid(sk, (dr) => dr.sketchOnPlane(rPlane(fr)).extrude(dir * L));
+                if (drafted) long = draftPrism(long, fr.o, mul(fr.n, dir), ang);
+                tool = upToCurvedFace(long, hit.face, off, fr, dir, g.toFace.p);
               } else if (g.end === 'upToSurface' || g.end === 'offsetSurface') {
                 const tgt = resolveSurface(g.toPlane, g.toFace);
                 note(g, 'toFace', g.toFace);
@@ -9262,6 +9348,98 @@ async function rebuild(doc, previewId = null, opts = {}) {
           }
           break;
         }
+        case 'smRip': {
+          // a thin-walled solid ripped along outside corner edges: at each, one wall cut the gap short of the other's
+          // inside face, square to it (flip: the other wall), so the two stand apart there and can be converted with
+          // that corner open
+          if (!f.edges?.length) throw new Error('Click the outside corner edges to rip (straight edges where two flat walls meet)');
+          const gap = ev(f.gap ?? 0.1);
+          if (!(gap > 0)) throw new Error('The gap must be greater than zero');
+          const dist = (shape, p) => { const q = new R.DistanceQuery(R.makeVertex(p)); try { return q.distanceTo(shape); } finally { q.delete?.(); } };
+          const lines = f.edges.map((ref, i) => {
+            const all = compoundOf(solids), hit = all && findEdgeInfo(all, ref), g = hit && edgeGeom(hit.e, bbox(all).diag);
+            if (g?.type !== 'line') throw new Error(`Edge ${i + 1}: rip a straight edge of a solid body`);
+            return g;
+          });
+          lines.forEach((g, i) => {
+            const m = mul(add(g.a, g.b), 0.5), L = len(sub(g.b, g.a)), u = unit(sub(g.b, g.a));
+            const rec = solids.find((r) => dist(r.shape, m) < 1e-5);
+            if (!rec) throw new Error(`Edge ${i + 1} is not on a solid body`);
+            const solid = rec.shape, inside = (p) => dist(solid, p) < 1e-6;
+            const fs = solid.faces.filter((fc) => fc.geomType === 'PLANE' && dist(fc, g.a) < 1e-6 && dist(fc, g.b) < 1e-6 && dist(fc, m) < 1e-6);
+            if (fs.length !== 2) throw new Error(`Edge ${i + 1}: rip an edge where two flat walls meet`);
+            let ns = fs.map((fc) => { const nv = fc.normalAt(); const v = unit(vec(nv)); nv.delete?.(); return v; });
+            // (outward from the material: an outside corner has it behind both faces, and only there)
+            const dl = 1e-2, ok = [[1, 1], [1, -1], [-1, 1], [-1, -1]].filter(([a, b]) => inside(sub(sub(m, mul(ns[0], a * dl)), mul(ns[1], b * dl))));
+            if (ok.length !== 1) throw new Error(`Edge ${i + 1}: rip an outside corner edge (the material behind both its faces)`);
+            ns = [mul(ns[0], ok[0][0]), mul(ns[1], ok[0][1])];
+            let [fa, fb] = fs, [n1, n2] = ns;
+            if (f.flip) { [fa, fb] = [fb, fa]; [n1, n2] = [n2, n1]; }
+            // a wall's thickness: from the point of its face farthest from the edge, to the nearest face parallel to it behind
+            // that point (its inside face)
+            const thick = (fc, n) => {
+              let best = null;
+              for (let a = 0.1; a < 1; a += 0.2) for (let b = 0.1; b < 1; b += 0.2) {
+                let p;
+                try { p = vec(fc.pointOnSurface(a, b)); } catch { continue; }
+                if (dist(fc, p) > 1e-6) continue;
+                const w = sub(p, g.a), d = len(sub(w, mul(u, dot(w, u))));
+                if (!best || d > best.d) best = { p, d };
+              }
+              if (!best) return null;
+              let tt = null;
+              for (const g2 of solid.faces) {
+                if (g2.geomType !== 'PLANE') continue;
+                const nv = g2.normalAt(), ng = unit(vec(nv));
+                nv.delete?.();
+                if (Math.abs(dot(ng, n)) < 0.9999) continue;
+                let q;
+                try { q = vec(g2.pointOnSurface(0.5, 0.5)); } catch { continue; }
+                const dd = dot(sub(best.p, q), n);
+                if (!(dd > 1e-6) || (tt != null && dd >= tt)) continue;
+                if (dist(g2, sub(best.p, mul(n, dd))) < 1e-6) tt = dd;
+              }
+              return tt;
+            };
+            const tA = thick(fa, n1), tB = thick(fb, n2);
+            if (!(tA > 0 && tB > 0)) throw new Error(`Edge ${i + 1}: the walls' thickness could not be found`);
+            // the slab: between tA and tA + gap below wall A's outer face, across wall B's thickness (a little more), the
+            // edge's length. v runs along wall B away from the corner; a point m + v·s − n2·r lies s·k + r·c below A's face
+            let v = unit(cross(n2, u));
+            if (dot(v, n1) > 0) v = mul(v, -1);
+            const k = -dot(v, n1), c = dot(n1, n2);
+            if (!(k > 0.05)) throw new Error(`Edge ${i + 1}: the walls are nearly in line`);
+            const ext = 0.01, e = Math.max(1e-3, 0.01 * tB), o = sub(g.a, mul(u, ext));
+            const P = (D, r) => add(add(o, mul(v, (D - r * c) / k)), mul(n2, -r));
+            const face = R.makePolygon([P(tA, -e), P(tA + gap, -e), P(tA + gap, tB + e), P(tA, tB + e)]);
+            const dv = new R.Vector(mul(u, L + 2 * ext));
+            let tool;
+            try { tool = R.basicFaceExtrusion(face, dv); } finally { dv.delete(); }
+            let out;
+            try { out = solid.cut(tool); } catch { out = null; }
+            if (!out) throw new Error(`Edge ${i + 1} could not be ripped`);
+            applied.push({ op: 'cut', tool });
+            replaceSolid(rec, out, f.id);
+          });
+          res.features[f.id] = { edges: f.edges };
+          res.notes[f.id] = `${lines.length} edge${lines.length === 1 ? '' : 's'} ripped, ${+gap.toFixed(4)} mm apart`;
+          break;
+        }
+        case 'smReliefPatch': {
+          // reliefs filled in the flat (or in the part too): those next to the faces clicked, or every one
+          let rec = null;
+          (f.faces || []).forEach((fc, i) => {
+            const r = sheetRecs().find((x) => !x.sheet.stale && !x.sheet.flat && (x.sheet.reliefs || []).length && SM.pointOnSheet(x.sheet, fc.p));
+            if (!r) throw new Error(`Face ${i + 1}: click a flat face of a sheet metal body next to a relief`);
+            if (rec && r !== rec) throw new Error('Pick reliefs of one sheet metal body at a time');
+            rec = r;
+          });
+          if (!rec) rec = f.body ? sheetOf(f.body) : sheetRecs().find((x) => !x.sheet.stale && (x.sheet.reliefs || []).length) || sheetOf(null);
+          const out = SM.reliefPatch(sheetChecked(rec), { points: (f.faces || []).map((fc) => fc.p), model: !!f.inModel });
+          setSheet(rec, out);
+          res.notes[f.id] = `${out.patchCount} relie${out.patchCount === 1 ? 'f' : 'fs'} filled${f.inModel ? '' : ' in the flat'}`;
+          break;
+        }
         case 'smProfileFlange': {
           // a flange of several segments (lengths / angles) along the picked edges, corners mitred
           needEdges('Profile flange');
@@ -9273,7 +9451,7 @@ async function rebuild(doc, previewId = null, opts = {}) {
           if (!(R0 > 0)) throw new Error('The bend radius must be greater than zero');
           const n = Math.max(1, Math.min(4, Math.round(+f.segments || 1)));
           const segs = Array.from({ length: n }, (_, i) => ({ L: ev(f['len' + (i + 1)]), ang: ev(f['ang' + (i + 1)]) }));
-          const out = SM.addProfileFlanges(sheet, edges, segs, { R: R0, position: f.position || 'inside', flip: !!f.flip, gap: f.corner === 'open' ? null : ev(f.cornerGap ?? 0.1), relief: { type: f.reliefType || 'rect', ratio: ev(f.reliefRatio ?? 0.5) } });
+          const out = SM.addProfileFlanges(sheet, edges, segs, { R: R0, position: f.position || 'inside', flip: !!f.flip, gap: f.corner === 'open' ? null : cornerGap(f, sheet.t), cornerType: f.corner === 'mitre' ? 'butt' : 'overlap', mitres: { start: ev(f.mitreStart ?? 0), end: ev(f.mitreEnd ?? 0) }, relief: { type: f.reliefType || 'rect', ratio: ev(f.reliefRatio ?? 0.5) }, chainTrim: { start: ev(f.trimStart ?? 0), end: ev(f.trimEnd ?? 0) } });
           setSheet(rec, out);
           res.notes[f.id] = `${n} segment${n === 1 ? '' : 's'} on ${edges.length} edge${edges.length === 1 ? '' : 's'}: ${out.bends.length - sheet.bends.length} bends`;
           break;
@@ -9284,8 +9462,8 @@ async function rebuild(doc, previewId = null, opts = {}) {
           const lined = kind === 'louver' || kind === 'bead' || kind === 'lance';
           const par = kind === 'dimple' ? { D: ev(f.diameter), h: ev(f.depth) }
             : kind === 'louver' || kind === 'lance' ? { W: ev(f.width), H: ev(f.height), side: !!f.side }
-              : kind === 'bead' ? { W: ev(f.width), H: ev(f.height) }
-                : kind === 'emboss' ? { H: ev(f.height) }
+              : kind === 'bead' ? { W: ev(f.width), H: ev(f.height), shape: f.beadShape || 'round' }
+                : kind === 'emboss' || kind === 'drawn' ? { H: ev(f.height) }
                   : { D: ev(f.holeDiameter), h: ev(f.collarHeight), R: f.useDefaultRadius !== false ? 0 : ev(f.radius) };
           const items = [];
           if (f.sketch) {
@@ -9294,7 +9472,7 @@ async function rebuild(doc, previewId = null, opts = {}) {
             const P3 = (id) => { const q = S.getPoint(s.sk, id); return S.fromFrame2D(s.frame, q.x, q.y); };
             if (lined) {
               for (const c of s.sk.curves) if (c.type === 'line' && !c.construction) items.push({ kind, line: { a: P3(c.p1), b: P3(c.p2) }, ...par, flip });
-            } else if (kind === 'emboss') {
+            } else if (kind === 'emboss' || kind === 'drawn') {
               // (each closed outline of the sketch: its corners, curves by points along them)
               for (const w of sketchWires(s.sk, s.frame)) {
                 if (!w.isClosed) continue;
@@ -9309,14 +9487,15 @@ async function rebuild(doc, previewId = null, opts = {}) {
               for (const pt of s.sk.points) if (pt.id !== 'O' && (at.has(pt.id) || !used.has(pt.id))) items.push({ kind, p: P3(pt.id), ...par, flip });
             }
           }
-          if (!lined && kind !== 'emboss') for (const fc of f.faces || []) items.push({ kind, p: fc.p, ...par, flip });
-          if (!items.length) throw new Error(lined ? 'Select a sketch with lines on a face of the sheet: each line is a slit or a bead\'s path' : kind === 'emboss' ? 'Select a sketch on a face of the sheet with closed outlines to emboss' : 'Click points on a flat face of the sheet, or select a sketch with points (or circles) on it');
+          if (!lined && kind !== 'emboss' && kind !== 'drawn') for (const fc of f.faces || []) items.push({ kind, p: fc.p, ...par, flip });
+          for (const it of items) it.flatShow = f.flatShow || 'mark';
+          if (!items.length) throw new Error(lined ? 'Select a sketch with lines on a face of the sheet: each line is a slit or a bead\'s path' : kind === 'emboss' || kind === 'drawn' ? `Select a sketch on a face of the sheet with closed outlines to ${kind === 'drawn' ? 'draw' : 'emboss'}` : 'Click points on a flat face of the sheet, or select a sketch with points (or circles) on it');
           const first = items[0];
           const rec = sheetRecs().find((r) => !r.sheet.stale && (first.line ? SM.lineOnSheet(r.sheet, first.line.a, first.line.b) : SM.pointOnSheet(r.sheet, first.p || first.poly[0])));
           if (!rec) throw new Error('The form is not on a flat face of a sheet metal body');
           setSheet(rec, SM.addForms(sheetChecked(rec), items));
           res.features[f.id] = { faces: f.faces || [] };
-          res.notes[f.id] = `${items.length} ${{ dimple: 'dimple', louver: 'louver', exthole: 'extruded hole', bead: 'bead', lance: 'lance', emboss: 'emboss' }[kind]}${items.length === 1 ? '' : kind === 'emboss' ? 'es' : 's'}`;
+          res.notes[f.id] = `${items.length} ${{ dimple: 'dimple', louver: 'louver', exthole: 'extruded hole', bead: 'bead', lance: 'lance', emboss: 'emboss', drawn: 'drawn cutout' }[kind]}${items.length === 1 ? '' : kind === 'emboss' ? 'es' : 's'}`;
           break;
         }
         case 'smGusset': {
@@ -9324,9 +9503,13 @@ async function rebuild(doc, previewId = null, opts = {}) {
           if (!f.faces?.length) throw new Error('Click a bend (its round face) where each gusset goes');
           const rec = sheetRecs().find((r) => !r.sheet.stale && SM.onBend(r.sheet, f.faces[0].p));
           if (!rec) throw new Error('Click on a bend (its round face) of a sheet metal body');
-          setSheet(rec, SM.addForms(sheetChecked(rec), f.faces.map((fc) => ({ kind: 'gusset', p: fc.p, L: ev(f.size), w: ev(f.width) }))));
+          const pat = { pattern: f.pattern || 'single', count: ev(f.count ?? 2), pitch: ev(f.pitch ?? 50), margin: ev(f.margin ?? 0) };
+          const before = (rec.sheet.forms || []).length;
+          const next = SM.addForms(sheetChecked(rec), f.faces.map((fc) => ({ kind: 'gusset', p: fc.p, L: ev(f.size), w: ev(f.width), ...pat })));
+          setSheet(rec, next);
           res.features[f.id] = { faces: f.faces };
-          res.notes[f.id] = `${f.faces.length} gusset${f.faces.length === 1 ? '' : 's'}`;
+          const made = next.forms.length - before;
+          res.notes[f.id] = `${made} gusset${made === 1 ? '' : 's'}`;
           break;
         }
         case 'smTabSlot': {
@@ -9343,6 +9526,80 @@ async function rebuild(doc, previewId = null, opts = {}) {
           setSheet(A, out.a);
           setSheet(B, out.b);
           res.notes[f.id] = `${out.starts.length} tab${out.starts.length === 1 ? '' : 's'} ${+ev(f.length).toFixed(3)} × ${+out.h.toFixed(3)} mm, slots ${+ev(f.clearance ?? 0.1).toFixed(3)} mm clearance`;
+          break;
+        }
+        case 'smMidSurface': {
+          // the mid-surface of a sheet (or any body of even thickness): the faces on one side of it (those the
+          // thickness lies behind), from the face picked across every face joined to it there, moved in by half the
+          // thickness. A surface body; the body is left as it is.
+          if (!f.face) throw new Error('Click a face on one side of the sheet (its top or bottom)');
+          const hit = findFaceAny(solids, f.face);
+          if (!hit) throw new Error('The picked face is not on a solid body');
+          const rec = hit.body, own = f.thickness === '' || f.thickness == null;
+          const t = own ? rec.sheet?.t : ev(f.thickness);
+          if (!(t > 0)) throw new Error(own ? 'Set the thickness (the body is not sheet metal)' : 'The thickness must be greater than zero');
+          const solid = rec.shape;
+          const inside = (p) => { const q = new R.DistanceQuery(R.makeVertex(p)); try { return q.distanceTo(solid) < 1e-6; } finally { q.delete?.(); } };
+          const onFace = (fc, p) => { const q = new R.DistanceQuery(R.makeVertex(p)); try { return q.distanceTo(fc) < 1e-6; } finally { q.delete?.(); } };
+          // (a face of one side: the material behind it a thickness deep, and no deeper)
+          const side = (fc) => {
+            for (const [u, v] of [[0.5, 0.5], [0.3, 0.7], [0.7, 0.3], [0.25, 0.25], [0.75, 0.75], [0.1, 0.5], [0.9, 0.5]]) {
+              let p, n;
+              try { p = vec(fc.pointOnSurface(u, v)); n = unit(vec(fc.normalAt(p))); } catch { continue; }
+              if (!onFace(fc, p)) continue;
+              for (const sg of [1, -1]) if (inside(add(p, mul(n, -sg * 0.5 * t))) && !inside(add(p, mul(n, -sg * 1.5 * t)))) return true;
+              return false;
+            }
+            return false;
+          };
+          const faces = solid.faces, ok = faces.map(side);
+          const seed = faces.findIndex((fc) => fc.isSame(hit.face));
+          if (seed < 0 || !ok[seed]) throw new Error(`The picked face does not have the material behind it ${+t.toFixed(4)} mm thick: click the top or bottom of the sheet`);
+          // (joined through their edges, faces of the same side only)
+          const keyOf = (e) => { const m = vec(e.pointAt(0.5)); return m.map((x) => Math.round(x * 1e4)).join(','); };
+          const byEdge = new Map();
+          faces.forEach((fc, i) => { if (ok[i]) for (const e of fc.edges) { const k = keyOf(e); if (!byEdge.has(k)) byEdge.set(k, []); byEdge.get(k).push(i); } });
+          const got = new Set([seed]), queue = [seed];
+          while (queue.length) { const i = queue.shift(); for (const e of faces[i].edges) for (const j of byEdge.get(keyOf(e)) || []) if (!got.has(j)) { got.add(j); queue.push(j); } }
+          const oc = R.getOC(), sw = new oc.BRepBuilderAPI_Sewing(1e-6, true, true, true, false);
+          for (const i of got) sw.Add(faces[i].clone().wrapped);
+          sw.Perform(new oc.Message_ProgressRange());
+          const sewn = R.cast(sw.SewedShape());
+          sw.delete();
+          // (moved half a thickness into the material: whichever way the faces' normals point)
+          let mid = null;
+          for (const d of [-t / 2, t / 2]) {
+            let m;
+            try { m = offsetShell(sewn, d); } catch { continue; }
+            const fc = m?.faces?.[0];
+            if (!fc) continue;
+            let p;
+            try { p = vec(fc.pointOnSurface(0.5, 0.5)); } catch { continue; }
+            if (inside(p)) { mid = m; break; }
+          }
+          if (!mid) throw new Error('The faces could not be moved in by half the thickness (a bend tighter than half the thickness on its inside?)');
+          surfaces.push(bodyRec(newId(f.id), mid, f.id));
+          applied.push({ op: 'add', tool: mid });
+          res.features[f.id] = { face: f.face };
+          res.notes[f.id] = `${got.size} face${got.size === 1 ? '' : 's'} moved in ${+(t / 2).toFixed(4)} mm`;
+          break;
+        }
+        case 'smBreakCorner': {
+          // the sheet's outside corners rounded or chamfered (in the flat, so they are cut that way): those of the
+          // faces clicked, or every one
+          let rec = null;
+          (f.faces || []).forEach((fc, i) => {
+            const r = sheetRecs().find((x) => !x.sheet.stale && SM.pointOnSheet(x.sheet, fc.p));
+            if (!r) throw new Error(`Face ${i + 1} is not a flat face of a sheet metal body`);
+            if (rec && r !== rec) throw new Error('Pick faces of one sheet metal body at a time');
+            rec = r;
+          });
+          if (!rec) rec = f.body ? sheetOf(f.body) : sheetRecs().find((x) => !x.sheet.stale);
+          if (!rec) throw new Error('There is no sheet metal body');
+          const out = SM.breakCorners(sheetChecked(rec), { points: (f.faces || []).map((x) => x.p), type: f.cornerType === 'chamfer' ? 'chamfer' : 'round', size: ev(f.size) });
+          setSheet(rec, out);
+          res.features[f.id] = { faces: f.faces || [] };
+          res.notes[f.id] = `${out.broken} corner${out.broken === 1 ? '' : 's'} ${f.cornerType === 'chamfer' ? 'chamfered' : 'rounded'}${out.tooSmall ? ` · ${out.tooSmall} left (edges too short)` : ''}`;
           break;
         }
         case 'smCrossBreak': {
@@ -9821,17 +10078,16 @@ async function rebuild(doc, previewId = null, opts = {}) {
           let out = SM.addFlanges(sheet, edges, {
             length: ev(f.length), lengthRef: f.lengthRef, angle: ev(f.angle), position: f.position, offset: ev(f.offset || 0),
             R: R0, flip: !!f.flip, sameSide: !!f.sameSide, relief: { type: f.reliefType || 'rect', ratio: ev(f.reliefRatio ?? 0.5) },
-            extent: { type: f.widthType || 'full', a: ev(f.startOffset ?? 0), b: ev(f.endOffset ?? 0), width: ev(f.flangeWidth ?? 0), swap: !!f.swapEnds },
+            extent: { type: f.widthType || 'full', a: ev(f.startOffset ?? 0), b: ev(f.endOffset ?? 0), width: ev(f.flangeWidth ?? 0), swap: !!f.swapEnds }, reliefInWidth: !!f.reliefInWidth,
             // (meeting flanges made before at their corners: new features; older parts as they were)
             meetEarlier: !!f.meetFlanges && f.corner !== 'open',
           });
           // corners between these flanges, and with flanges made before that they meet: closed with the gap (older
           // parts: open)
           if ((f.corner === 'closed' || f.corner === 'butt' || f.corner === 'square') && (edges.length > 1 || out.met?.length)) {
-            const gap = ev(f.cornerGap ?? 0.1);
-            if (!(gap >= 0)) throw new Error('The corner gap can\'t be negative');
+            const gap = cornerGap(f, sheet.t);
             const made = out.bends.slice(sheet.bends.length).map((b) => b.id), only = new Set([...made, ...(out.met || [])]);
-            out = SM.closedCorner(out, { gap, swap: !!f.cornerSwap, only, need: new Set(made), quiet: true, type: f.corner === 'closed' ? 'overlap' : f.corner, bend: f.cornerBend || 'vcut' });
+            out = SM.closedCorner(out, { gap, swap: !!f.cornerSwap, only, need: new Set(made), quiet: true, type: f.corner === 'closed' ? 'overlap' : f.corner, bend: f.cornerBend || 'vcut', overlap: f.corner === 'closed' ? ev(f.overlapPct ?? 100) / 100 : 1, treat: cornerTreat(f) });
             if (out.cornerCount) res.notes[f.id] = `${out.cornerCount} corner${out.cornerCount === 1 ? '' : 's'} closed`;
           }
           delete out.met;
@@ -9839,8 +10095,9 @@ async function rebuild(doc, previewId = null, opts = {}) {
           break;
         }
         case 'smCornerRelief': {
-          const rec = sheetOf(f.body);
-          const out = SM.cornerRelief(sheetChecked(rec), { type: f.reliefType || 'rect', size: ev(f.size) });
+          // (corners picked: a flange face next to each; none: every corner of the body)
+          const { rec, picks } = cornerPicks(f.faces, () => sheetOf(f.body));
+          const out = SM.cornerRelief(sheetChecked(rec), { type: f.reliefType || 'rect', size: ev(f.size), offset: ev(f.offset ?? 0), picks });
           setSheet(rec, out);
           res.notes[f.id] = `${out.cornerCount} corner${out.cornerCount === 1 ? '' : 's'}`;
           break;
@@ -9848,25 +10105,10 @@ async function rebuild(doc, previewId = null, opts = {}) {
         case 'smClosedCorner': {
           // picked flange faces: each closes the corner nearest to it (the matching flange is found);
           // none picked: every corner of the body
-          let rec = null, picks = null;
-          if (f.faces?.length) {
-            picks = [];
-            f.faces.forEach((fc, i) => {
-              let best = null;
-              for (const r of sheetRecs()) {
-                if (!r.sheet || r.sheet.flat) continue;
-                const c = SM.cornerAt(r.sheet, fc.p);
-                if (c && (!best || c.dist < best.c.dist)) best = { r, c };
-              }
-              if (!best || best.c.dist > Math.max(0.5, best.r.sheet.t)) throw new Error(`Corner ${i + 1}: click a face of a flange next to a corner`);
-              if (rec && best.r !== rec) throw new Error('Pick corners on one sheet metal body at a time');
-              rec = best.r;
-              picks.push(best.c);
-            });
-          } else rec = sheetOf(f.body);
-          const gap = ev(f.gap || 0);
-          if (!(gap >= 0)) throw new Error('The gap can\'t be negative');
-          const out = SM.closedCorner(sheetChecked(rec), { gap, swap: !!f.swap, type: f.cornerType || 'overlap', picks, bend: f.bendCorner || 'vcut' });
+          const { rec, picks } = cornerPicks(f.faces, () => sheetOf(f.body));
+          const gap = cornerGap(f, rec.sheet.t, 'gap', 'gapUnit', 'gapPct', 0);
+          const ov = f.cornerType === 'overlap' || f.cornerType === 'underlap' || !f.cornerType;
+          const out = SM.closedCorner(sheetChecked(rec), { gap, swap: !!f.swap, type: f.cornerType || 'overlap', picks, bend: f.bendCorner || 'vcut', overlap: ov ? ev(f.overlapPct ?? 100) / 100 : 1, treat: cornerTreat(f) });
           setSheet(rec, out);
           res.notes[f.id] = `${out.cornerCount} corner${out.cornerCount === 1 ? '' : 's'} closed`;
           break;
@@ -9892,6 +10134,20 @@ async function rebuild(doc, previewId = null, opts = {}) {
         }
         case 'smConvert': {
           if (!f.face) throw new Error('Click the face of the body that stays fixed (it becomes the flat reference)');
+          // (rips: straight edges picked, left apart rather than bent: { a, b } along each)
+          const ripSegs = (refs) => (refs || []).map((ref) => {
+            const all = compoundOf([...solids, ...surfaces]), hit = all && findEdgeInfo(all, ref);
+            const g = hit && edgeGeom(hit.e, bbox(all).diag);
+            if (g?.type !== 'line') throw new Error('Rip edges must be straight edges of the body');
+            return { a: g.a, b: g.b };
+          });
+          // (sharp edges picked to bend at a radius of their own)
+          const edgeRadii = () => {
+            if (!f.radiusEdges?.length) return [];
+            const Re = ev(f.edgeRadius ?? 5);
+            if (!(Re > 0)) throw new Error('The radius for the edges picked must be greater than zero');
+            return ripSegs(f.radiusEdges).map((g) => ({ ...g, R: Re }));
+          };
           // (surfaces first: a face copied from a solid lies on the solid's face)
           const hit = findFaceAny([...surfaces, ...solids], f.face);
           if (!hit) throw new Error('The selected face could not be found');
@@ -9939,12 +10195,12 @@ async function rebuild(doc, previewId = null, opts = {}) {
           } else if (isSurface) {
             const fixed = faces.findIndex((x) => x.face.isSame(fixedAt || hit.face));
             if (fixed < 0) throw new Error('Pick a flat face of the sheet (not one of its edge faces)');
-            sheet = SM.fromFaces(faces, fixed, { t, R: R0, K });
+            sheet = SM.fromFaces(faces, fixed, { t, R: R0, K, rips: ripSegs(f.rips), edgeRadii: edgeRadii() });
           } else {
             // a solid: follow the picked side of the sheet through its flat faces and bends
             const tSet = autoT ? null : ev(f.thickness);
             if (!autoT && !(tSet > 0)) throw new Error('The thickness must be greater than zero');
-            ({ sheet, exact, detected } = SM.fromSolid(rec.shape, hit.face, { R: R0, K, t: tSet, Rset: autoR ? null : R0, keep: autoT ? [] : (f.keepFaces || []) }));
+            ({ sheet, exact, detected } = SM.fromSolid(rec.shape, hit.face, { R: R0, K, t: tSet, Rset: autoR ? null : R0, keep: autoT ? [] : (f.keepFaces || []), rips: ripSegs(f.rips), edgeRadii: edgeRadii() }));
             res.detected[f.id] = detected;
             if (detected.sharp && !(R0 > 0)) throw new Error('The bend radius for sharp edges must be greater than zero');
             t = sheet.t;
@@ -13336,6 +13592,7 @@ function mirrorFlat(out) {
     if (e.type === 'ARC') { r.a0 = 180 - e.a1; r.a1 = 180 - e.a0; }
     if (e.type === 'TEXT') { r.rot = readable(e.rot); r.text = swapNote(e.text); }
     if (e.note) r.note = swapNote(e.note);
+    if (e.bend) r.bend = { ...e.bend, up: !e.bend.up };
     return r;
   });
   out.bends = out.bends.map((b) => ({ ...b, up: !b.up, a: mx(b.a), b: mx(b.b), rot: readable(b.rot), note: swapNote(b.note) }));
@@ -13368,7 +13625,8 @@ function flatEntsTop(sheet) {
     const h = Math.min(Math.max(diag * 0.012, 1.5), 6);
     const r = (rot * Math.PI) / 180, nrm = [-Math.sin(r), Math.cos(r)];
     const mid = [(a[0] + b[0]) / 2 + nrm[0] * h * 0.4, (a[1] + b[1]) / 2 + nrm[1] * h * 0.4];
-    if (len2 > h * 3) ents.push({ type: 'TEXT', layer: 'NOTES', p: mid, h, rot, text: note, align: 'center' });
+    // (bend: what a note written to the press brake's own wording is made from: DXF Settings ▸ Bend note text)
+    if (len2 > h * 3) ents.push({ type: 'TEXT', layer: 'NOTES', p: mid, h, rot, text: note, align: 'center', bend: { up: bl.up, deg, R: +bl.R.toFixed(3), t: sheet.t, n: bends.length + 1 } });
     bends.push({ id: bl.id, up: bl.up, deg, R: bl.R, len: len2, a, b, note, rot });
   }
   // forming marks (cross breaks, forms; a louver's slit is cut), with one note per mark

@@ -10,6 +10,22 @@ export const SHEET_SIZES = {
 // Section hatching per body / component (by its index): the angle alternates and the spacing varies, so
 // neighbouring parts read apart. [angle in degrees, spacing × the base gap]
 export const HATCH_STYLES = [[45, 1], [135, 1.5], [30, 1], [150, 1.5], [60, 2], [120, 0.75], [45, 2], [135, 0.75]];
+// The section hatching's pattern by material (after the drawing office's usual ones): 0 general (single lines; no
+// material set), 1 steel (lines in pairs), 2 copper alloys (every other line dashed), 3 light metals (lines crossed
+// at twice the spacing), 4 plastics and rubber (crossed), 5 wood and board (long dashes). From the material's id,
+// else its name, else its density. (GitHub issue 34)
+export const HATCH_KINDS = ['general', 'steel', 'copper', 'light', 'plastic', 'wood'];
+export function hatchKind(mat) {
+  if (!mat) return 0;
+  const s = `${mat.id || ''} ${mat.name || ''}`.toLowerCase();
+  if (/steel|stainless|duplex|corten|\bg[23]50\b|iron/.test(s)) return 1;
+  if (/brass|bronze|copper/.test(s)) return 2;
+  if (/alumin|al\d{4}|titanium|ti-6|magnesium/.test(s)) return 3;
+  if (/abs|pla\b|nylon|plastic|rubber|poly|pvc|acetal|ptfe|uhmw/.test(s)) return 4;
+  if (/pine|oak|wood|timber|plywood|mdf|board/.test(s)) return 5;
+  const d = +mat.density;
+  return d >= 6 ? 1 : d >= 2 ? 3 : d > 0 ? 4 : 0;
+}
 export function hatchStyle(k) { const [angle, mult] = HATCH_STYLES[((k % HATCH_STYLES.length) + HATCH_STYLES.length) % HATCH_STYLES.length]; return { angle, mult }; }
 
 export const LW = { thick: 0.5, visible: 0.35, thin: 0.18, frame: 0.7, hatch: 0.13 };

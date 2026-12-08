@@ -6,6 +6,107 @@ Detailed status of the change-request documents: `Change requests\Progress.md`.
 
 ---
 
+## 2026-12-06 21:29 — Section View: each part's cut face in its own colour, hatched by its material
+
+- **Section caps in the part's colour** (GitHub issue 34): in a section view (parts and assemblies) each body's cut face
+  is filled with the colour most of that body is shown in: its appearance (whole part, body or faces), else its
+  own or its material's colour. Every body of a multi-body part in an assembly gets a cap of its own.
+- **Hatching by material**: the section lines drawn over that colour follow the body's material: single lines (no
+  material), lines in pairs (steels), every other line dashed (brass, bronze, copper), crossed at twice the spacing
+  (aluminium, titanium), crossed (plastics, rubber), long dashes (wood, board). The angle and spacing still change
+  from body to body. The lines are dark on light colours and light on dark ones.
+
+## 2026-12-03 20:33 — Up To Surface on curved faces, miter flange corners mitred through every fold, the first dimension scales the sketch, Set as Front
+
+- **Extrude Up To Surface / Offset From Surface on a curved face** (GitHub issue 30): a cylindrical, conical, spherical
+  or freeform face of the part is taken as the end; the extrusion (or cut) runs past it, is split along the face carried
+  on past its edges, and keeps the piece at the profile, so it meets the face all over (kernel.worker.js
+  upToCurvedFace).
+- **Miter Flange corners** (GitHub issue 31): **Mitred** (now the default) cuts every fold on the mitre plane, the walls,
+  the bends and the lips alike the gap apart along it; **Overlapped** is what parts made before have; **Open** as before.
+  The later folds' bends, far apart in the flat, are paired from the chain of edges, and their bends cut along their
+  lines though they start from different walls (sheetmetal.js addProfileFlanges, closedCorner planes / mitres / far,
+  wallsToPlanes, toSolid, flatRegion).
+- **The first dimension scales the sketch** (GitHub issue 32): the first length dimensioned in a rough sketch scales the
+  whole sketch to it; later ones do not. **Scale the sketch with its first dimension** in the sketch's options, kept with
+  the settings (sketcher.js scaleToFirstDim).
+- **Set as Front** (GitHub issue 33): the view as it is (or the plane or flat face selected) becomes Front in a part or
+  assembly, and every standard view turns with it; saved with the file; **Reset Front** (viewport.js frontFromView,
+  setStandardView; main.js setFrontView).
+- Tests: extrude-up-to-curved-face (tests/upto-curved-cases.js), sketch-first-dimension-scales, set-as-front-view, two
+  more in sheet-metal-corners-reliefs-rips.
+
+---
+
+## 2026-12-02 23:29 — Sheet metal: closed 3-bend corners with cutouts, overlap and gap as a share of the thickness, Relief Patch, Rip, miter angles, reliefs inside the width, radii per edge
+
+- **Closed corners:** a cutout in the bend region (circular, U, V or square, with a diameter and an offset) through the
+  corner where the two bends and the base meet, folded and flat alike; **Closed** bend region named for what it is, a
+  closed 3-bend corner; the **overlap** as a share of the thickness; the **gap** as a distance or a share of the
+  thickness (Edge Flange, Miter Flange, Closed Corner) (sheetmetal.js cornerCutFace, closedCorner overlap / treat,
+  flatRegion, toSolid).
+- **Corner Relief at the corners picked** (a relief of its own per corner).
+- **Relief Patch:** reliefs filled in again in the flat (or the folded part too): the ones next to the faces clicked, or
+  all; bend and corner reliefs keep what they cut (sheetmetal.js reliefPatch, sheet.reliefs).
+- **Rip:** a thin-walled solid ripped along outside corner edges, one wall cut the gap short of the other's inside face
+  (kernel.worker.js smRip).
+- **Miter Flange:** miter angles at the start and end (0° to 80°): walls cut on the slant, later bends square.
+- **Edge Flange:** reliefs inside the flange width.
+- **Convert to Sheet Metal:** sharp edges picked bend at a radius of their own (sheetmetal.js fromFacesAs edgeRadii).
+- Tests: sheet-metal-corners-reliefs-rips (tests/sm-gap2-cases.js).
+
+---
+
+## 2026-12-02 20:45 — Sheet metal: stock sheets, cost, bend note wording, Break Corner, Mid-Surface, rips, more forms and reliefs
+
+- **Stock sheets:** Settings ▸ Sheet Metal ▸ Stock Sheets (default 1200 × 2400 and 1500 × 3000, a margin all round).
+  Body Properties, the Flatten banner, the DXF preview and Sheet Metal Cost say which sheet a flat fits, or warn when
+  it is bigger than every one (sheetcost.js fitSheet; main.js sheetFitNote).
+- **Cost estimate (design for cost):** rates per kg, per metre cut, per pierce, per bend and a setup (Settings ▸ Sheet
+  Metal ▸ Cost Estimate); Body Properties shows the cost of a sheet metal body; **Sheet Metal Cost** on the tab lists
+  every sheet metal body (identical ones counted) with a total, and saves CSV (sheetcost.js partCost, costCSV;
+  ui.js showSheetCost).
+- **Bend note text:** DXF Settings take a template for the bend notes in a press brake's own words: {DIR} {ANGLE}
+  {INCLUDED} {RADIUS} {T} {N} (dxf.js bendNoteText; the worker's bend notes carry what they are made from).
+- **Saved settings of a tool:** ★ in a feature's panel saves its settings under a name and puts them on again
+  (toolmemory.js presets, savePreset, applyPreset; ui.js pmPresets).
+- **Break Corner:** the sheet's outside corners rounded or chamfered in the flat; the faces clicked, or all
+  (sheetmetal.js breakCorners).
+- **Mid-Surface:** a surface body halfway through a sheet (or a body of a thickness set): the faces of one side moved
+  in half the thickness (kernel.worker.js smMidSurface).
+- **Rips when converting:** Convert to Sheet Metal ▸ Pick Rip Edges: edges left apart, not bent (sheetmetal.js
+  fromFacesAs rips).
+- **Forms:** bead sections Round, U and V; **Drawn cutout** (walls, no bottom; the pre-cut hole in the flat); dimples,
+  extruded holes and beads shown in the flat by a centre mark, their outline or both (sheetmetal.js addForms,
+  insetPoly, formSolid).
+- **Gussets along a bend:** a number spread evenly, or as many as fit at a spacing, clear of the bend's ends
+  (sheetmetal.js gussetStations).
+- **Reliefs:** corner relief U and V (open to the corner) and an offset along the diagonal; V bend reliefs; the miter
+  flange's relief width.
+- **Miter flange ends:** stop short of the chain's start and end (sheetmetal.js addFlanges chainTrim).
+- **Blank Size (drawn part):** the round blank of a deep drawn part from a body's volume or a cup's sizes, the draw
+  ratio and the draws it takes (sheetcost.js blankFromVolume, blankForCup, drawStages).
+- Tests: sheet-metal-more-tools (tests/sm-gap-cases.js).
+
+---
+
+## 2026-12-02 12:29 — Layout sketches in assemblies; the assembly's planes in parts edited in context
+
+- **Layout Sketch (GitHub issue 21):** Assembly tab ▸ Layout Sketch (and Insert ▸ Layout Sketch): sketches owned by the
+  assembly, in its coordinates, kept in its Layout (a component fixed at the origin, an envelope: out of the BOM,
+  mass, drawings, exports and interference checks), opened with the other parts as context and a sketch started on the
+  plane selected (one of the assembly's, or a component's flat face). Drawn in the assembly's view as thin blue lines.
+  Parts edited in context take its sketches as *Layout: …* sketches at their solved shape, kept up to date
+  (assembly.js newLayoutSketch, layoutSketches, drawLayout).
+- **The assembly's planes in a part (GitHub issue 27):** a part edited in context takes the assembly's Front, Top and
+  Right Planes as reference planes (fixed frames, hidden at first) where the assembly has them from it, kept up to date
+  when it moves (assembly.js contextRefs, applyContextRefs; refreshContext; main.js updateContext for every context
+  feature). Edit in Context with no other parts opens the part with them.
+- Tests: assembly-layout-sketch. Test clicks on the model wait for the view to come to rest and are aimed where the
+  point is shown then (tests/suite.js viewEvents).
+
+---
+
 ## 2026-12-02 11:19 — Each tool's last settings; edge flanges added one at a time meet at mitred corners
 
 - **Each tool's last settings (GitHub issue 28):** a new feature starts with the options its tool was last used with

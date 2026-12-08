@@ -196,6 +196,10 @@ export const TYPE_INFO = {
   smEtch: { base: 'Etch', icon: 'smEtch' },
   smJog: { base: 'Jog', icon: 'smJog' },
   smCrossBreak: { base: 'Cross-Break', icon: 'smCrossBreak' },
+  smBreakCorner: { base: 'Break-Corner', icon: 'smBreakCorner' },
+  smReliefPatch: { base: 'Relief-Patch', icon: 'smReliefPatch' },
+  smRip: { base: 'Rip', icon: 'smRip' },
+  smMidSurface: { base: 'Mid-Surface', icon: 'smMidSurface' },
   smTabSlot: { base: 'Tab-and-Slot', icon: 'smTabSlot' },
   smForm: { base: 'Form', icon: 'smForm' },
   smGusset: { base: 'Gusset', icon: 'smGusset' },
@@ -208,7 +212,7 @@ export const TYPE_INFO = {
   smFold: { base: 'Bend', icon: 'smFold' },
   smConvert: { base: 'Convert-to-Sheet-Metal', icon: 'smConvert' },
 };
-export const SHEET_TYPES = new Set(['smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange', 'smEtch']);
+export const SHEET_TYPES = new Set(['smReliefPatch', 'smMidSurface', 'smBreakCorner', 'smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange', 'smEtch']);
 
 // Features that need a sketch (the first unused one is offered by default).
 // features a pattern or mirror can copy (anything that changes the bodies at a place)
@@ -472,15 +476,29 @@ export function createFeature(doc, type, props = {}) {
     smJog: { sketch: null, height: 10, heightRef: 'face', angle: 90, useDefaultRadius: true, radius: 2, position: 'start', flip: false, swapFixed: false },
     // an X of shallow folds across each picked flat face (marks for the flat pattern / DXF); flip: pressed down
     smCrossBreak: { faces: [], flip: false },
+    // the sheet's outside corners rounded ('round': radius size) or chamfered ('chamfer': size back along each edge);
+    // faces: those faces' corners (none: every corner)
+    smBreakCorner: { faces: [], cornerType: 'round', size: 5 },
+    // faces: next to the reliefs to fill (none: all); inModel: filled in the folded part too
+    smReliefPatch: { faces: [], inModel: false },
+    // edges: outside corner edges of a thin-walled solid; flip: the other wall cut
+    smRip: { edges: [], gap: 0.1, flip: false },
+    // a surface body halfway through the sheet: face, one on a side of it; thickness '' : the sheet's own
+    smMidSurface: { face: null, thickness: '' },
     // tabs on an edge of one sheet part (edge) through slots in another's face (face); height '' = the
     // other part's thickness; margin '' = tabs evenly spread
     // formType: 'dimple' (diameter, depth) | 'louver' (on sketch lines: width, height, side) | 'exthole'
     // (holeDiameter, collarHeight, radius); placed at sketch points / circle centres or clicked points
-    smForm: { formType: 'dimple', sketch: null, faces: [], diameter: 10, depth: 2, width: 8, height: 4, side: false, holeDiameter: 8, collarHeight: 5, useDefaultRadius: true, radius: 1, flip: false },
+    // beadShape: 'round' | 'u' | 'v'; 'drawn': a drawn cutout (closed outlines drawn up height, the bottom cut away);
+    // flatShow: in the flat pattern and DXF 'mark' (centre mark) | 'outline' (the footprint) | 'both'
+    smForm: { formType: 'dimple', sketch: null, faces: [], diameter: 10, depth: 2, width: 8, height: 4, side: false, holeDiameter: 8, collarHeight: 5, useDefaultRadius: true, radius: 1, flip: false, beadShape: 'round', flatShow: 'mark' },
     // size: each leg from the inside corner; width: across the bend
-    smGusset: { faces: [], size: 10, width: 4 },
+    // pattern: 'single' (one at each point clicked) | 'count' (count spread along each bend clicked, the outer ones
+    // margin in from its ends) | 'pitch' (as many as fit pitch apart, centred)
+    smGusset: { faces: [], size: 10, width: 4, pattern: 'single', count: 2, pitch: 50, margin: 10 },
     // a flange of up to four segments (len / ang; a negative angle folds back the other way) along edges
-    smProfileFlange: { edges: [], segments: '2', len1: 20, ang1: 90, len2: 10, ang2: 90, len3: 10, ang3: 90, len4: 10, ang4: 90, position: 'inside', flip: false, useDefaultRadius: true, radius: 2, corner: 'closed', cornerGap: 0.1, reliefType: 'rect', reliefRatio: 0.5 },
+    // trimStart / trimEnd: the flange stopped short of the chain's free ends by these
+    smProfileFlange: { edges: [], segments: '2', len1: 20, ang1: 90, len2: 10, ang2: 90, len3: 10, ang3: 90, len4: 10, ang4: 90, position: 'inside', flip: false, useDefaultRadius: true, radius: 2, corner: 'mitre', cornerGap: 0.1, reliefType: 'rect', reliefRatio: 0.5, trimStart: 0, trimEnd: 0, mitreStart: 0, mitreEnd: 0, cornerGapUnit: 'mm', cornerGapPct: 5 },
     smTabSlot: { edge: null, face: null, count: 3, length: 15, height: '', clearance: 0.1, margin: '' },
     // trimSelf: a sheet that would run into itself (a blade's skins at its trailing edge) is cut back at one end,
     // trimAt: 'auto' (the end needing less) | 'start' | 'end' of the profile (an airfoil starts with its upper skin)
@@ -491,18 +509,19 @@ export function createFeature(doc, type, props = {}) {
     // corner: 'square' (flanges meeting at a corner each run square up to the other's inside face, their
     // inner edges cornerGap apart, the outside corner open) | 'butt' (mitred: they meet on the diagonal,
     // cornerGap apart) | 'closed' (one runs on to cover the other's end) | 'open'
-    smFlange: { edges: [], length: 20, lengthRef: 'outer', angle: 90, position: 'inside', offset: 0, flip: false, sameSide: true, useDefaultRadius: true, radius: 2, reliefType: 'rect', reliefRatio: 0.5, corner: 'square', cornerGap: 0.5, cornerSwap: false, cornerBend: 'vcut', meetFlanges: true },
-    smCornerRelief: { body: null, reliefType: 'rect', size: 4 },
+    smFlange: { edges: [], length: 20, lengthRef: 'outer', angle: 90, position: 'inside', offset: 0, flip: false, sameSide: true, useDefaultRadius: true, radius: 2, reliefType: 'rect', reliefRatio: 0.5, corner: 'square', cornerGap: 0.5, cornerSwap: false, cornerBend: 'vcut', meetFlanges: true, reliefInWidth: false, cornerGapUnit: 'mm', cornerGapPct: 5, overlapPct: 100, cornerTreat: 'none', treatSize: 4, treatOffset: 0 },
+    // reliefType: 'rect' | 'circle' | 'u' | 'v' | 'tear'; offset: in from the corner along its diagonal
+    smCornerRelief: { body: null, faces: [], reliefType: 'rect', size: 4, offset: 0 },
     // faces: picked flange faces, one per corner (none: every corner); cornerType: overlap | underlap | square | butt
     // bendCorner: 'vcut' (bends as formed from the flat, lens-shaped opening) | 'mitre' (bends closed on the diagonal)
-    smClosedCorner: { body: null, faces: [], cornerType: 'overlap', bendCorner: 'vcut', gap: 0.1, swap: false },
+    smClosedCorner: { body: null, faces: [], cornerType: 'overlap', bendCorner: 'vcut', gap: 0.1, swap: false, gapUnit: 'mm', gapPct: 5, overlapPct: 100, cornerTreat: 'none', treatSize: 4, treatOffset: 0 },
     smUnfold: { face: null },
     smFold: { body: null },
     // autoThickness / autoRadius: read them from the body (a solid); off: the thickness / radius below instead
     // rollTol: a curved surface is rolled from arcs that follow it to within this (mm)
     // thickSide (surfaces): 'one' behind the surface | 'other' in front | 'mid' symmetric (flip: older parts);
     // trimSelf: a rolled sheet that would run into itself is cut back at one end
-    smConvert: { face: null, autoThickness: true, thickness: 2, autoRadius: true, radius: 2, kFactor: 0.44, flip: false, thickSide: 'one', trimSelf: true, rollTol: 0.05 },
+    smConvert: { face: null, autoThickness: true, thickness: 2, autoRadius: true, radius: 2, kFactor: 0.44, flip: false, thickSide: 'one', trimSelf: true, rollTol: 0.05, rips: [], radiusEdges: [], edgeRadius: 5 },
   }[type];
   const f = { id: newId(doc), type, name: '', suppressed: false, ...structuredClone(defaults), ...props };
   if (type === 'sketch') f.rev = newRev();

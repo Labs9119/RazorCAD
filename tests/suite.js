@@ -62,8 +62,22 @@ function viewEvents() {
   vp.resize();
   const R = cv.getBoundingClientRect();
   const fire = (type, x, y, o = {}) => cv.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true, pointerId: 11, ...o }));
-  const toScreen = (p) => { const v = p.clone().project(vp.camera); return [R.left + ((v.x + 1) / 2) * R.width, R.top + ((1 - v.y) / 2) * R.height]; };
+  const project = (p) => { const Q = cv.getBoundingClientRect(), v = p.clone().project(vp.camera); return [Q.left + ((v.x + 1) / 2) * Q.width, Q.top + ((1 - v.y) / 2) * Q.height]; };
+  // (a point clicked that toScreen gave: clicked where the model point is shown when the view has come to rest, not
+  // where it was when asked: on a slow machine the view can still be settling, a fit after a rebuild, between them)
+  const made = new Map(), key = (x, y) => `${x.toFixed(3)},${y.toFixed(3)}`;
+  const toScreen = (p) => { const s = project(p); made.set(key(...s), p.clone()); return s; };
+  const still = async () => {
+    let last = '', same = 0;
+    for (let i = 0; i < 100 && same < 2; i++) {
+      const k = [...vp.camera.position.toArray(), vp.camera.zoom, ...vp.camera.quaternion.toArray()].map((x) => x.toFixed(6)).join();
+      same = k === last ? same + 1 : 0; last = k;
+      if (same < 2) await wait(30);
+    }
+  };
   const click = async (x, y, button = 0) => {
+    const p = made.get(key(x, y));
+    if (p) { await still(); [x, y] = project(p); }
     const b = { button, buttons: button === 2 ? 2 : button === 1 ? 4 : 1 };
     fire('pointerdown', x, y, b); await wait(30); fire('pointerup', x, y, { ...b, buttons: 0 }); await wait(60);
   };
@@ -3777,7 +3791,10 @@ const UI = {
   // an inch document: a sketch dimension shown and changed in inches, an extrude depth typed in inches (and
   // as an expression of a variable), the defaults in round inches; the geometry stays in millimetres
   async 'inch-units'() {
-    const a = window.app;
+    const a = window.app, was = a.ui.prefs?.scaleFirstDim;
+    // (sizes changed one at a time here: the first dimension does not scale the sketch)
+    (a.ui.prefs ||= {}).scaleFirstDim = false;
+    try { return await (async () => {
     await a.newDocument?.();
     closeModals();
     a.setUnits('in');
@@ -3829,6 +3846,7 @@ const UI = {
     a.setUnits('mm');
     return ok ? { ok: true, detail: `dimension 1.575 → 2 in, default depth 0.375 in, w/2 → ${stored}, volume ${r6(vol)}` }
       : { ok: false, detail: `label ${label}, box ${shown}, label after ${label2}, default ${def}, stored ${stored}, volume ${vol} (want ${want})` };
+    })(); } finally { if (was === undefined) delete a.ui.prefs.scaleFirstDim; else a.ui.prefs.scaleFirstDim = was; }
   },
 
   // an assembly drawing: a BOM table (2 blocks, 1 plate) and balloons whose numbers come from the part clicked
@@ -4270,6 +4288,78 @@ const UI = {
   async 'fillet-g2'() {
     const {run}=await import('/tests/fillet-g2-cases.js'),native=await run({threads:threadsPerKernel()});
     return native.ok?{ok:true,detail:`${native.results.length} cases (a round as before; a G2 blend: one solid, its own shape, its tangent plane and curvature met)`}:{ok:false,detail:native};
+  },
+
+  // sheet metal tools from the gap list: bead sections, a drawn cutout, form outlines in the flat, Break Corner, gussets
+  // along a bend, U / V corner reliefs, rips when converting, bend notes in the press brake's words, stock sheets, cost
+  async 'sheet-metal-more-tools'() {
+    const { run } = await import('/tests/sm-gap-cases.js'), native = await run({ threads: threadsPerKernel() });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+
+  async 'sheet-metal-corners-reliefs-rips'() {
+    const { run } = await import('/tests/sm-gap2-cases.js'), native = await run({ threads: threadsPerKernel() });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+
+  // The first dimension placed in a sketch scales the whole sketch to it (issue 32); the next one does not, and
+  // with the option off the first does not either
+  async 'sketch-first-dimension-scales'() {
+    const a = window.app, S = await import('/js/sketchmodel.js'), wait = (ms) => new Promise((r) => setTimeout(r, ms)), bad = [];
+    const was = a.ui.prefs?.scaleFirstDim;
+    const run = async (off) => {
+      a.ui.prefs ||= {}; if (off) a.ui.prefs.scaleFirstDim = false; else delete a.ui.prefs.scaleFirstDim;
+      const d = M.newDoc(), sk = M.createFeature(d, 'sketch', { plane: { ref: 'front' } });
+      const p = [[10, 10], [50, 10], [50, 30], [10, 30]].map((q) => S.addPoint(sk, ...q)), ls = p.map((id, i) => S.addLine(sk, id, p[(i + 1) % 4]));
+      S.addRel(sk, 'horizontal', [ls[0]]); S.addRel(sk, 'horizontal', [ls[2]]); S.addRel(sk, 'vertical', [ls[1]]); S.addRel(sk, 'vertical', [ls[3]]);
+      const c = S.addCircle(sk, S.addPoint(sk, 30, 20), 5);
+      d.features.push(sk); await a.setDoc(d); await a.rebuild(); await a.editSketch(sk.id); await wait(300);
+      const z = a.sketcher;
+      const dim = async (i, j, v) => {
+        const res = z.tryAddConstraints([['dim', [p[i], p[j]], { kind: 'distance', value: Math.hypot(S.getPoint(z.f, p[i]).x - S.getPoint(z.f, p[j]).x, S.getPoint(z.f, p[i]).y - S.getPoint(z.f, p[j]).y), off: 5 }]], { asDriven: true });
+        z.redraw(); z.freshDim = res.kept.id; z.openModify(z.dims.findIndex((x) => x.k.id === res.kept.id)); await wait(50);
+        const inp = z.modifyEl.querySelector('input'); inp.value = String(v); inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); await wait(50);
+      };
+      await dim(0, 1, 100);
+      const P = (id) => S.getPoint(z.f, id), first = { w: P(p[1]).x - P(p[0]).x, h: P(p[2]).y - P(p[1]).y, r: S.getCurve(z.f, c).r };
+      await dim(1, 2, 30);
+      const second = { w: P(p[1]).x - P(p[0]).x, h: P(p[2]).y - P(p[1]).y, r: S.getCurve(z.f, c).r };
+      a.exitSketch(false); await a.rebuild();
+      return { first, second };
+    };
+    try {
+      const on = await run(false), off = await run(true), near = (x, y) => Math.abs(x - y) < 1e-6;
+      if (!(near(on.first.w, 100) && near(on.first.h, 50) && near(on.first.r, 12.5))) bad.push(`first dimension: ${JSON.stringify(on.first)} (want 100 × 50, R12.5)`);
+      if (!(near(on.second.w, 100) && near(on.second.h, 30) && near(on.second.r, 12.5))) bad.push(`second dimension: ${JSON.stringify(on.second)} (want 100 × 30, R12.5)`);
+      if (!(near(off.first.w, 100) && near(off.first.h, 20) && near(off.first.r, 5))) bad.push(`option off: ${JSON.stringify(off.first)} (want 100 × 20, R5)`);
+    } finally { if (was === undefined) delete a.ui.prefs.scaleFirstDim; else a.ui.prefs.scaleFirstDim = was; }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'scaled ×2.5 on the first dimension, not on the second, nor with the option off' };
+  },
+
+  // Set as Front (issue 33): the view as it is becomes Front and the other standard views follow; kept in the file;
+  // Reset Front gives the built-in one back
+  async 'set-as-front-view'() {
+    const a = window.app, vp = a.viewport, bad = [];
+    const look = () => { const q = vp.camera.quaternion, T = (x, y, z) => vp.camera.up.clone().set(x, y, z).applyQuaternion(q).toArray().map((c) => Math.round(c * 1000) / 1000 + 0); return JSON.stringify([T(0, 0, 1), T(0, 1, 0)]); };
+    await a.setDoc(M.newDoc()); a.selection = null;
+    vp.setStandardView('right', false); const wasRight = look();
+    vp.setStandardView('back', false); const wasBack = look();
+    vp.setStandardView('right', false); a.setFrontView();
+    vp.setStandardView('front', false); if (look() !== wasRight) bad.push(`Front ${look()}, want ${wasRight}`);
+    vp.setStandardView('right', false); if (look() !== wasBack) bad.push(`Right ${look()}, want ${wasBack}`);
+    vp.setStandardView('top', false); if (look() !== JSON.stringify([[0, 1, 0], [-1, 0, 0]])) bad.push(`Top ${look()}`);
+    // (kept in the file: opened again, Front is still the old Right)
+    const saved = JSON.parse(JSON.stringify(a.doc)); await a.setDoc(saved); vp.setStandardView('front', false);
+    if (look() !== wasRight) bad.push(`after opening again: Front ${look()}`);
+    a.setFrontView(true); vp.setStandardView('front', false);
+    if (look() !== JSON.stringify([[0, 0, 1], [0, 1, 0]]) || a.doc.viewFront) bad.push(`Reset Front: ${look()}`);
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'Front, Right and Top follow the view set as Front; kept in the file; Reset Front' };
+  },
+
+  // Extrude Up To Surface / Offset From Surface ending on a curved face of the part (issue 30)
+  async 'extrude-up-to-curved-face'() {
+    const { run } = await import('/tests/upto-curved-cases.js'), native = await run({ threads: threadsPerKernel() });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
   },
 
   async 'sheet-metal-forms'() {
@@ -5279,6 +5369,55 @@ const UI = {
       if (down.err || down.corners) bad.push(`a flange folded down was joined: ${down.err} ${down.corners}`);
     } catch (e) { bad.push(e.message); } finally { k.terminate?.(); }
     return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'corner to corner, mitred and overlapped corners (90° and 45°) as for flanges made together, in either order; a box one flange at a time; older parts and a flange folded down as before' };
+  },
+
+  // The assembly's layout (GitHub issue 21) and its planes in a part edited in context (GitHub issue 27): a layout
+  // sketch made on the assembly's Top Plane, drawn in the assembly; a part (moved and turned) edited in context gets the
+  // assembly's planes (hidden) and the layout's sketch where they are from it, kept up to date when it moves
+  async 'assembly-layout-sketch'() {
+    const a = window.app, S = await import('/js/sketchmodel.js'), AS = await import('/js/assembly.js'), bad = [];
+    try {
+      const p = M.newDoc(); p.name = 'Block';
+      const s = M.createFeature(p, 'sketch', { plane: { ref: 'front' } });
+      const pts = [[0, 0], [40, 0], [40, 20], [0, 20]];
+      Object.assign(s, { points: pts.map(([x, y], i) => ({ id: 'p' + (i + 1), x, y })), curves: pts.map((_, i) => ({ id: 'c' + (i + 1), type: 'line', p1: 'p' + (i + 1), p2: 'p' + ((i + 1) % 4 + 1), construction: false })), constraints: [] });
+      p.features.push(s, M.createFeature(p, 'extrude', { sketch: s.id, depth: 10 }));
+      a.newAssembly(); await wait(400); closeModals();
+      const asm = a.drawing, asmTab = () => a.tabs.findIndex((t) => t.drawing === asm);
+      await asm.addComponent(asm.addPart(p, null, null));
+      const c1 = asm.doc.components[0];
+      Object.assign(c1, { pos: [100, 0, 0], rot: [0, Math.SQRT1_2, 0, Math.SQRT1_2] }); // (turned 90° about the up axis)
+      asm.updateGeometry(); asm.flushGeometry?.();
+      // (the layout, on the assembly's Top Plane)
+      asm.pickRef({ ...AS.originRef('top'), gi: 'plane:top' });
+      const L = await asm.newLayoutSketch();
+      if (!L?.layout || !L.envelope || !L.fixed) bad.push(`the layout component: ${JSON.stringify(L)}`);
+      if (!(await until(() => a.mode === 'sketch', 5000, 50))) bad.push(`no sketch started on the Top Plane (${a.mode})`);
+      else {
+        const f = a.sketcher.f;
+        if (f.plane?.ref !== 'top') bad.push(`the layout sketch is on ${JSON.stringify(f.plane)}`);
+        const q = [[-30, -30], [30, -30], [30, 30], [-30, 30]].map(([x, y]) => S.addPoint(f, x, y)); q.forEach((id, i) => S.addLine(f, id, q[(i + 1) % 4]));
+        a.exitSketch(true); await until(() => !a.kernel.pending, 30000, 50);
+      }
+      await a.activateTab(asmTab());
+      if (!(await until(() => asm._layoutLines?.userData.layout === 1, 10000, 50))) bad.push('the layout sketch is not drawn in the assembly');
+      if (asm.items().some((x) => x.id === L?.id)) bad.push('the layout is among the components counted (BOM, mass)');
+      // (the block edited in context: the assembly's planes and the layout sketch where they are from it)
+      await asm.editInContext(c1.id, []);
+      await until(() => !a.kernel.pending, 30000, 50);
+      const top = a.doc.features.find((f) => f.context?.ref === 'asm:top'), lay = a.doc.features.find((f) => f.context?.ref?.startsWith('layout:'));
+      const near = (x, y) => x && x.every((v, i) => Math.abs(v - y[i]) < 1e-6);
+      if (!top || top.visible !== false || !near(top.fixedFrame?.o, [0, 0, -100]) || !near(top.fixedFrame?.n, [0, 1, 0])) bad.push(`the assembly's Top Plane in the part: ${JSON.stringify(top?.fixedFrame)} visible ${top?.visible}`);
+      if (!lay || !near(lay.plane?.frame?.o, [0, 0, -100]) || (lay.curves || []).length !== 4) bad.push(`the layout sketch in the part: ${JSON.stringify(lay?.plane)} ${lay?.curves?.length}`);
+      if (a.result.errors.size) bad.push(`the part: ${[...a.result.errors.values()]}`);
+      // (moved in the assembly: brought up to date when the part comes to the front)
+      const partTab = a.tabIndex;
+      await a.activateTab(asmTab());
+      c1.pos = [120, 0, 0];
+      await a.activateTab(partTab);
+      if (!(await until(() => near(a.doc.features.find((f) => f.context?.ref?.startsWith('layout:'))?.plane?.frame?.o, [0, 0, -120]), 10000, 50))) bad.push('the layout sketch did not follow the part moved');
+    } catch (e) { bad.push(e.message); } finally { closeModals(); }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: "a layout sketch on the assembly's Top Plane, drawn in the assembly, out of the components counted; a part edited in context took the assembly's planes (hidden) and the sketch where they are from it, and followed it moved" };
   },
 
   // gear and rack-pinion mates, through the assembly solver: gear A (R10) turned 30° turns gear B (R20) −15°,
@@ -10699,6 +10838,58 @@ const h = await rc.sketch('top', (s) => { s.circle(-20, 0, 4); s.circle(20, 0, 4
       ed.dirty = false;
       await a.closeTab(a.tabIndex);
     }
+  },
+  // GitHub issue 34: a section view's cut faces in the colour each part is shown in (its appearance, else its
+  // material's), hatched over that by its material (steel: lines in pairs; aluminium: crossed at twice the spacing);
+  // a part on its own likewise
+  async 'section-caps-part-colours'() {
+    const a = window.app, vp = a.viewport;
+    const block = (name, material, appearances, x0 = 0) => {
+      const part = M.newDoc(); part.name = name; part.material = material; if (appearances) part.appearances = appearances;
+      const sk = M.createFeature(part, 'sketch', { plane: { ref: 'top' } });
+      const pts = [[x0, 0], [x0 + 40, 0], [x0 + 40, 30], [x0, 30]];
+      Object.assign(sk, { points: pts.map(([x, y], i) => ({ id: 'p' + i, x, y })), curves: pts.map((_, i) => ({ id: 'c' + i, type: 'line', p1: 'p' + i, p2: 'p' + ((i + 1) % 4), construction: false })), constraints: [] });
+      part.features.push(sk, M.createFeature(part, 'extrude', { sketch: sk.id, depth: 20 + Math.random() }));
+      return part;
+    };
+    const red = [{ id: 'ap1', name: 'Red', target: 'part', look: { preset: 'color', color: '#cc2222' } }];
+    const caps = () => (vp.capGroup?.children || []).filter((o) => o.material?.uniforms?.uBase).map((o) => ({ hex: o.material.uniforms.uBase.value.getHex(), hatch: o.userData.hatch }));
+    const asm = { kind: 'assembly', version: 1, name: 'Section colours', nextId: 4, parts: [{ id: 'pt1', name: 'Steel', path: null, doc: block('Steel', 'g350', red) }, { id: 'pt2', name: 'Alu', path: null, doc: block('Alu', 'al6061') }], components: [
+      { id: 'c1', part: 'pt1', name: 'Steel<1>', config: null, pos: [0, 0, 0], rot: [0, 0, 0, 1], fixed: true, hidden: false },
+      { id: 'c2', part: 'pt2', name: 'Alu<1>', config: null, pos: [50, 0, 0], rot: [0, 0, 0, 1], fixed: true, hidden: false }], mates: [], configs: [], explodes: [] };
+    await a.openFromFile({ content: JSON.stringify(asm), name: 'Section colours.rasm', path: null });
+    const ed = a.tabs[a.tabIndex].drawing;
+    for (let w = 0; w < 150 && !(ed.parts?.size === 2 && [...ed.parts.values()].every((x) => x.mesh)); w++) await wait(100);
+    let inAsm, inPart, partMat;
+    try {
+      ed.toggleSection();
+      Object.assign(a.sectionState, { plane: 'front', offset: -15, flip: false });
+      a.applySection(); await a.okPM();
+      inAsm = caps();
+    } finally {
+      if (a.pm?.kind === 'section') a.cancelPM();
+      if (vp.section) a.clearSection();
+      ed.dirty = false;
+      await a.closeTab(a.tabIndex);
+    }
+    // a part on its own: its appearance's colour, its material's hatching (and the material changed: the hatching too)
+    await a.setDoc(block('Steel part', 'stainless', red)); await a.rebuild();
+    try {
+      a.startSection();
+      Object.assign(a.sectionState, { plane: 'front', offset: -15, flip: false });
+      a.applySection(); await a.okPM();
+      inPart = caps();
+      a.doc.material = 'pine'; a.pushBody(); a.applyAppearances();
+      partMat = caps();
+    } finally {
+      if (a.pm?.kind === 'section') a.cancelPM();
+      if (vp.section) a.clearSection();
+    }
+    const has = (list, hex, hatch) => list.some((c) => c.hex === hex && c.hatch === hatch);
+    const ok = inAsm.length === 2 && has(inAsm, 0xcc2222, 1) && has(inAsm, 0xd5dbe2, 3) && inPart.length === 1 && has(inPart, 0xcc2222, 1) && has(partMat, 0xcc2222, 5);
+    const show = (l) => l.map((c) => `#${c.hex.toString(16).padStart(6, '0')}/${c.hatch}`).join(' ');
+    return ok ? { ok: true, detail: `assembly: ${show(inAsm)}; part: ${show(inPart)}, made pine: ${show(partMat)}` }
+      : { ok: false, detail: `assembly ${show(inAsm)} (want #cc2222/1 #d5dbe2/3); part ${show(inPart)} (want #cc2222/1); pine ${show(partMat)} (want #cc2222/5)` };
   },
 
   // turning the view about the cursor: zoomed in off the part's centre, a middle-drag started on the part turns

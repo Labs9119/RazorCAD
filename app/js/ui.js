@@ -32,7 +32,7 @@ import { PIPE_SIZES, pipeLabel } from './routing.js';
 import { stackUp } from './stackup.js';
 import { revisionsDialog } from './revisions.js';
 import { cutListRows, cutListCSV } from './weldments.js';
-import { ACI, aciColor, LTYPES, OPTION_LABELS, loadDxfSettings, saveDxfSettings, selectEnts } from './dxf.js';
+import { ACI, aciColor, LTYPES, OPTION_LABELS, NOTE_KEYWORDS, loadDxfSettings, saveDxfSettings, selectEnts } from './dxf.js';
 import { CLAUDE_MODELS } from './claudespec.js';
 import * as P3 from './print3d.js';
 import { lenText, lenValue, fmtLen, lenWithUnit, areaWithUnit, volWithUnit } from './units.js';
@@ -42,6 +42,7 @@ import {referenceRelations,defaultReferenceRelations,RELATION_LABELS} from './re
 import * as LC from './loftcorrespondence.js';
 import * as AP from './appearances.js';
 import { EXPORT_DEFAULTS, STEP_SCHEMAS, STEP_UNITS, STL_QUALITY, exportOptions } from './exportopts.js';
+import * as SC from './sheetcost.js';
 
 // a 3D sketch's line, circle or arc as a reference's curve ({ type }), and its name in the references list
 function sketch3dCurve(f,id){const g=(f.segs||[]).find(x=>x.id===id);return g?{type:g.type||'line'}:null;}
@@ -480,18 +481,29 @@ const PM_SCHEMAS = {
       { key: 'radius', type: 'expr', label: 'Bend radius (inside)', unit: 'mm', show: (f) => f.useDefaultRadius === false },
     ] },
     { title: 'Corners', fields: [
-      { key: 'corner', type: 'select', label: 'Where the edges meet', options: [['closed', 'Mitred (closed, with the gap)'], ['open', 'Open']] },
-      { key: 'cornerGap', type: 'expr', label: 'Gap', unit: 'mm', show: (f) => f.corner !== 'open' },
-      { key: 'reliefType', type: 'select', label: 'Relief', options: [['rect', 'Rectangular'], ['obround', 'Obround'], ['tear', 'Tear']] },
+      { key: 'corner', type: 'select', label: 'Where the edges meet', options: [['mitre', 'Mitred (on the diagonal, with the gap)'], ['closed', 'Overlapped (one covers the other’s end, with the gap)'], ['open', 'Open']] },
+      { key: 'cornerGapUnit', type: 'select', label: 'Gap set as', default: 'mm', options: [['mm', 'A distance'], ['pct', 'A share of the thickness']], show: (f) => f.corner !== 'open' },
+      { key: 'cornerGap', type: 'expr', label: 'Gap', unit: 'mm', show: (f) => f.corner !== 'open' && f.cornerGapUnit !== 'pct' },
+      { key: 'cornerGapPct', type: 'expr', label: 'Gap (% of the thickness)', unit: '%', default: 5, show: (f) => f.corner !== 'open' && f.cornerGapUnit === 'pct' },
+      { key: 'reliefType', type: 'select', label: 'Relief', options: [['rect', 'Rectangular'], ['obround', 'Obround'], ['v', 'V'], ['tear', 'Tear']] },
+      { key: 'reliefRatio', type: 'expr', label: 'Relief width (× thickness)', unit: '', show: (f) => f.reliefType !== 'tear' },
+    ] },
+    { title: 'Ends', fields: [
+      { key: 'trimStart', type: 'expr', label: 'Stop short of the start', unit: 'mm' },
+      { key: 'trimEnd', type: 'expr', label: 'Stop short of the end', unit: 'mm' },
+      { key: 'mitreStart', type: 'expr', label: 'Miter angle at the start', unit: '°', default: 0 },
+      { key: 'mitreEnd', type: 'expr', label: 'Miter angle at the end', unit: '°', default: 0 },
+      { key: 'tHint', type: 'hint', text: 'How far the flange stops short of the chain\'s two free ends (the first edge picked holds the start, the last one the end), and the angle each end is cut at: 0° square, up to 80°, the flange narrower as it rises (from the top of its first bend, through every segment).' },
     ] },
   ],
   smForm: [
     { title: 'Form', fields: [
-      { key: 'formType', type: 'select', label: 'Type', options: [['dimple', 'Dimple'], ['louver', 'Louver'], ['exthole', 'Extruded (flanged) hole'], ['bead', 'Bead (stiffening rib)'], ['lance', 'Lance (bridge)'], ['emboss', 'Emboss (raised outline)']] },
+      { key: 'formType', type: 'select', label: 'Type', options: [['dimple', 'Dimple'], ['louver', 'Louver'], ['exthole', 'Extruded (flanged) hole'], ['bead', 'Bead (stiffening rib)'], ['lance', 'Lance (bridge)'], ['emboss', 'Emboss (raised outline)'], ['drawn', 'Drawn cutout (walls, no bottom)']] },
+      { key: 'beadShape', type: 'select', label: 'Section', options: [['round', 'Round'], ['u', 'U (flat top)'], ['v', 'V']], show: (f) => f.formType === 'bead' },
       { key: 'diameter', type: 'expr', label: 'Diameter', unit: 'mm', show: (f) => f.formType === 'dimple' },
       { key: 'depth', type: 'expr', label: 'Depth', unit: 'mm', show: (f) => f.formType === 'dimple' },
       { key: 'width', type: 'expr', label: (f) => (f.formType === 'bead' ? 'Width' : 'Width (back from the slit)'), unit: 'mm', show: (f) => ['louver', 'lance', 'bead'].includes(f.formType) },
-      { key: 'height', type: 'expr', label: (f) => (f.formType === 'louver' ? 'Height (opening)' : 'Height'), unit: 'mm', show: (f) => ['louver', 'lance', 'bead', 'emboss'].includes(f.formType) },
+      { key: 'height', type: 'expr', label: (f) => (f.formType === 'louver' ? 'Height (opening)' : 'Height'), unit: 'mm', show: (f) => ['louver', 'lance', 'bead', 'emboss', 'drawn'].includes(f.formType) },
       { key: 'side', type: 'check', label: (f) => (f.formType === 'lance' ? 'On the other side of the line' : 'Hood on the other side of the line'), show: (f) => f.formType === 'louver' || f.formType === 'lance' },
       { key: 'holeDiameter', type: 'expr', label: 'Hole diameter (inside the collar)', unit: 'mm', show: (f) => f.formType === 'exthole' },
       { key: 'collarHeight', type: 'expr', label: 'Collar height (overall)', unit: 'mm', show: (f) => f.formType === 'exthole' },
@@ -500,9 +512,10 @@ const PM_SCHEMAS = {
       { key: 'flip', type: 'check', label: 'Pressed the other way' },
     ] },
     { title: 'Placement', fields: [
-      { key: 'sketch', type: 'sketch', label: (f) => (f.formType === 'louver' || f.formType === 'lance' ? 'Sketch (lines: the slits)' : f.formType === 'bead' ? 'Sketch (lines: the beads)' : f.formType === 'emboss' ? 'Sketch (closed outlines)' : 'Sketch (points / circle centres)') },
-      { key: 'faces', type: 'faceList', show: (f) => !['louver', 'lance', 'bead', 'emboss'].includes(f.formType), hint: 'Click points on a flat face of the sheet (or use a sketch on the face for exact places).', itemLabel: 'Point' },
-      { key: 'plHint', type: 'hint', text: (f) => (f.formType === 'louver' ? 'Draw a line on a flat face for each louver: the line is the slit (its length is the louver\'s), the hood rises behind it.' : 'Each point on a flat face gets one. The flat pattern gets a centre mark and a note' + (f.formType === 'exthole' ? ', and the pre-hole (the collar laid flat).' : '.')) },
+      { key: 'sketch', type: 'sketch', label: (f) => (f.formType === 'louver' || f.formType === 'lance' ? 'Sketch (lines: the slits)' : f.formType === 'bead' ? 'Sketch (lines: the beads)' : f.formType === 'emboss' || f.formType === 'drawn' ? 'Sketch (closed outlines)' : 'Sketch (points / circle centres)') },
+      { key: 'faces', type: 'faceList', show: (f) => !['louver', 'lance', 'bead', 'emboss', 'drawn'].includes(f.formType), hint: 'Click points on a flat face of the sheet (or use a sketch on the face for exact places).', itemLabel: 'Point' },
+      { key: 'flatShow', type: 'select', label: 'In the flat pattern', options: [['mark', 'A centre mark'], ['outline', 'Its outline'], ['both', 'Both']], show: (f) => ['dimple', 'exthole', 'bead'].includes(f.formType) },
+      { key: 'plHint', type: 'hint', text: (f) => (f.formType === 'drawn' ? 'Draw closed outlines on a flat face: each is drawn up the height with straight walls, its bottom cut away. The flat pattern gets the pre-cut hole and the outline.' : f.formType === 'louver' ? 'Draw a line on a flat face for each louver: the line is the slit (its length is the louver\'s), the hood rises behind it.' : 'Each point on a flat face gets one. The flat pattern gets a centre mark and a note' + (f.formType === 'exthole' ? ', and the pre-hole (the collar laid flat).' : '.')) },
     ] },
   ],
   smGusset: [
@@ -511,6 +524,13 @@ const PM_SCHEMAS = {
       { key: 'size', type: 'expr', label: 'Size (each leg, from the inside corner)', unit: 'mm' },
       { key: 'width', type: 'expr', label: 'Width (across the bend)', unit: 'mm' },
       { key: 'gHint', type: 'hint', text: 'A stiffening dart pressed across the bend. The flat pattern marks where it goes.' },
+    ] },
+    { title: 'Along the Bend', fields: [
+      { key: 'pattern', type: 'select', label: 'Gussets', options: [['single', 'One at each point clicked'], ['count', 'A number, spread evenly'], ['pitch', 'As many as fit, spaced']] },
+      { key: 'count', type: 'expr', label: 'Number on each bend', show: (f) => f.pattern === 'count' },
+      { key: 'pitch', type: 'expr', label: 'Spacing (centre to centre)', unit: 'mm', show: (f) => f.pattern === 'pitch' },
+      { key: 'margin', type: 'expr', label: "Clear of the bend's ends", unit: 'mm', show: (f) => f.pattern === 'count' || f.pattern === 'pitch' },
+      { key: 'gpHint', type: 'hint', text: 'Click anywhere on a bend: its gussets are spread along it.', show: (f) => f.pattern === 'count' || f.pattern === 'pitch' },
     ] },
   ],
   smTabSlot: [
@@ -528,6 +548,36 @@ const PM_SCHEMAS = {
     { title: 'Slots', fields: [
       { key: 'clearance', type: 'expr', label: 'Clearance (all round)', unit: 'mm' },
     ] },
+  ],
+  smMidSurface: [
+    { title: 'Face', fields: [
+      { key: 'face', type: 'pick', label: 'Face on one side', what: 'faceAny' },
+      { key: 'thickness', type: 'expr', label: 'Thickness (empty: the sheet\'s own)', unit: 'mm' },
+      { key: 'mHint', type: 'hint', text: 'Click the top or bottom face of the sheet: the faces joined to it on that side are moved in half the thickness, as a surface body (for analysis, or to make a part from). The body is left as it is.' },
+    ] },
+  ],
+  smReliefPatch: [
+    { title: 'Reliefs', fields: [{ key: 'faces', type: 'faceList', itemLabel: 'Next to', hint: 'Click a flat face of the sheet next to each relief to fill (bend reliefs beside a flange, corner reliefs); none: every relief made on the part.', empty: 'None: every relief' }] },
+    { ...SM_BODY, show: (f) => !f.faces?.length },
+    { title: 'Where', fields: [
+      { key: 'inModel', type: 'check', label: 'In the folded part too (take the reliefs off)' },
+      { key: 'rpHint', type: 'hint', text: 'Filled in the flat pattern only (the default): the flat, its DXF and drawings are cut without these reliefs, while the folded part keeps them (the press tears or stretches the material there). In the folded part too: the reliefs are taken off the part as well.' },
+    ] },
+  ],
+  smRip: [
+    { title: 'Edges', fields: [{ key: 'edges', type: 'edges' }, { key: 'eHint', type: 'hint', text: 'Click outside corner edges of a thin-walled solid (a shelled box, an imported part), where two flat walls meet.' }] },
+    { title: 'Rip', fields: [
+      { key: 'gap', type: 'expr', label: 'Gap', unit: 'mm' },
+      { key: 'flip', type: 'check', label: 'Cut the other wall' },
+      { key: 'rHint', type: 'hint', text: 'One wall is cut the gap short of the other wall\'s inside face, square to it, so the two stand apart there: the corner stays open when the body is converted to sheet metal.' },
+    ] },
+  ],
+  smBreakCorner: [
+    { title: 'Corners', fields: [
+      { key: 'cornerType', type: 'select', label: 'Type', options: [['round', 'Round'], ['chamfer', 'Chamfer']] },
+      { key: 'size', type: 'expr', label: (f) => (f.cornerType === 'chamfer' ? 'Distance (along each edge)' : 'Radius'), unit: 'mm' },
+    ] },
+    { title: 'Faces', fields: [{ key: 'faces', type: 'faceList', hint: 'Click flat faces of the sheet to break their outside corners only; with none, every outside corner of the part is broken. Corners at a bend are left as they are.', empty: 'None: every outside corner' }] },
   ],
   smCrossBreak: [
     { title: 'Faces', fields: [{ key: 'faces', type: 'faceList', hint: 'Click flat faces of the sheet: each gets an X of shallow folds, corner to corner, that stiffens the panel.' }] },
@@ -663,7 +713,7 @@ const PM_SCHEMAS = {
       { key: 'tHint', type: 'hint', text: (f) => ({ closed: 'Folded right back and pressed flat onto the sheet.', open: 'Folded right back, leaving the gap between the two layers.', teardrop: 'Bent past 180° at the radius; the leg runs back until it touches the sheet.', rolled: 'A curl at the radius, with no straight leg.' })[f.hemType || 'closed'] },
     ] },
     { title: 'Auto Relief', fields: [
-      { key: 'reliefType', type: 'select', label: 'Type', options: [['rect', 'Rectangular'], ['obround', 'Obround'], ['tear', 'Tear']] },
+      { key: 'reliefType', type: 'select', label: 'Type', options: [['rect', 'Rectangular'], ['obround', 'Obround'], ['v', 'V'], ['tear', 'Tear']] },
       { key: 'reliefRatio', type: 'expr', label: 'Width (× thickness)', unit: '', show: (f) => f.reliefType !== 'tear' },
     ] },
   ],
@@ -682,6 +732,7 @@ const PM_SCHEMAS = {
         { key: 'endOffset', type: 'expr', label: 'From the end', unit: 'mm', default: 0, show: (f) => f.widthType === 'offsets' },
         { key: 'swapEnds', type: 'check', label: 'Swap the ends', show: (f) => f.widthType === 'offsets' },
         { key: 'flangeWidth', type: 'expr', label: 'Width', unit: 'mm', default: 20, show: (f) => f.widthType === 'centered' },
+        { key: 'reliefInWidth', type: 'check', label: 'Reliefs inside the width', show: (f) => (f.widthType || 'full') !== 'full' },
       ],
     },
     {
@@ -702,8 +753,14 @@ const PM_SCHEMAS = {
     {
       title: 'Corners', fields: [
         { key: 'corner', type: 'select', label: 'Where the flanges meet', options: [['square', 'Corner to corner (square ends)'], ['butt', 'Mitred (meet on the diagonal)'], ['closed', 'Overlap (one covers the other\'s end)'], ['open', 'Open corner']] },
-        { key: 'cornerGap', type: 'expr', label: 'Gap', unit: 'mm', show: (f) => f.corner !== 'open' },
+        { key: 'cornerGapUnit', type: 'select', label: 'Gap set as', default: 'mm', options: [['mm', 'A distance'], ['pct', 'A share of the thickness']], show: (f) => f.corner !== 'open' },
+        { key: 'cornerGap', type: 'expr', label: 'Gap', unit: 'mm', show: (f) => f.corner !== 'open' && f.cornerGapUnit !== 'pct' },
+        { key: 'cornerGapPct', type: 'expr', label: 'Gap (% of the thickness)', unit: '%', default: 5, show: (f) => f.corner !== 'open' && f.cornerGapUnit === 'pct' },
+        { key: 'overlapPct', type: 'expr', label: 'Overlap (% of the thickness)', unit: '%', default: 100, show: (f) => f.corner === 'closed' },
         { key: 'cornerBend', type: 'select', label: 'Bend region', options: [['vcut', 'V cutout (as formed from the flat; lens-shaped opening)'], ['mitre', 'Closed (the bends meet on the diagonal)']], show: (f) => f.corner === 'closed' },
+        { key: 'cornerTreat', type: 'select', label: 'Cutout in the bend region', default: 'none', options: [['none', 'None'], ['circle', 'Circular cutout'], ['u', 'U cutout (open to the corner)'], ['v', 'V cutout (open to the corner)'], ['rect', 'Square cutout']], show: (f) => f.corner === 'closed' },
+        { key: 'treatSize', type: 'expr', label: (f) => (f.cornerTreat === 'circle' || f.cornerTreat === 'u' ? 'Cutout diameter' : 'Cutout size'), unit: 'mm', default: 4, show: (f) => f.corner === 'closed' && (f.cornerTreat || 'none') !== 'none' },
+        { key: 'treatOffset', type: 'expr', label: 'Cutout offset (in from the corner)', unit: 'mm', default: 0, show: (f) => f.corner === 'closed' && (f.cornerTreat || 'none') !== 'none' },
         { key: 'cornerSwap', type: 'check', label: 'Swap which flange covers the other', show: (f) => f.corner === 'closed' },
         { key: 'meetFlanges', type: 'check', label: 'Also where they meet flanges made before', show: (f) => f.corner !== 'open' },
         { key: 'cHint', type: 'hint', show: (f) => f.corner !== 'open', text: 'For flanges picked in this feature that meet at a corner, and (ticked above) where a flange meets one made in an earlier feature: that one is cut back to this one\'s bend line, as if both were made together, and the corner is made the same way. Corner to corner: each runs square up to the other\'s inside face, their inside edges the gap apart, the outside corner left open; the bends end in a V cutout. Mitred: the two meet on the diagonal, the gap apart. Overlap: one runs on to cover the other\'s end (bends included), the other runs up to it, leaving the gap. Flanges at other angles than 90° (leaning in or out) or edges meeting at another angle: the walls are cut back or run on to meet in the same way, and the bends are cut along a line in the flat that keeps them the gap apart, every edge cut square to the sheet (as a laser cuts it).' },
@@ -711,18 +768,25 @@ const PM_SCHEMAS = {
     },
     {
       title: 'Auto Relief', fields: [
-        { key: 'reliefType', type: 'select', label: 'Type', options: [['rect', 'Rectangular'], ['obround', 'Obround'], ['tear', 'Tear']] },
+        { key: 'reliefType', type: 'select', label: 'Type', options: [['rect', 'Rectangular'], ['obround', 'Obround'], ['v', 'V'], ['tear', 'Tear']] },
         { key: 'reliefRatio', type: 'expr', label: 'Width (× thickness)', unit: '', show: (f) => f.reliefType !== 'tear' },
         { key: 'rHint', type: 'hint', text: 'A relief is cut where a bend ends next to material that does not bend with it.' },
       ],
     },
   ],
   smCornerRelief: [
-    SM_BODY,
+    {
+      title: 'Corners', fields: [{
+        key: 'faces', type: 'faceList', itemLabel: 'Corner', empty: 'None picked: every corner of the body',
+        hint: 'Click a face of a flange next to each corner to relieve (each can have a relief of its own: add one Corner Relief for each kind); none picked: every corner where two bends meet.',
+      }],
+    },
+    { ...SM_BODY, show: (f) => !f.faces?.length },
     {
       title: 'Relief', fields: [
-        { key: 'reliefType', type: 'select', label: 'Type', options: [['rect', 'Rectangular'], ['circle', 'Circular'], ['tear', 'Tear (no material removed)']] },
-        { key: 'size', type: 'expr', label: 'Size', unit: 'mm', show: (f) => f.reliefType !== 'tear' },
+        { key: 'reliefType', type: 'select', label: 'Type', options: [['rect', 'Rectangular'], ['circle', 'Circular'], ['u', 'U (round end, open to the corner)'], ['v', 'V (open to the corner)'], ['tear', 'Tear (no material removed)']] },
+        { key: 'size', type: 'expr', label: (f) => (f.reliefType === 'circle' || f.reliefType === 'u' ? 'Diameter' : 'Size'), unit: 'mm', show: (f) => f.reliefType !== 'tear' },
+        { key: 'offset', type: 'expr', label: 'Offset (in from the corner)', unit: 'mm', show: (f) => f.reliefType !== 'tear' },
         { key: 'crHint', type: 'hint', text: 'Cut at every corner where two bends meet, so the bends can form without the material crowding.' },
       ],
     },
@@ -738,8 +802,14 @@ const PM_SCHEMAS = {
     {
       title: 'Corner Type', fields: [
         { key: 'cornerType', type: 'select', label: 'Type', options: [['overlap', 'Overlap (covers the other flange\'s end)'], ['underlap', 'Underlap (tucks under the other flange)'], ['square', 'Butt (square ends, each to the other\'s inside face)'], ['butt', 'Mitre (ends meet on the diagonal)']] },
-        { key: 'gap', type: 'expr', label: 'Gap', unit: 'mm' },
-        { key: 'bendCorner', type: 'select', label: 'Bend region', options: [['vcut', 'V cutout (as formed from the flat; lens-shaped opening)'], ['mitre', 'Closed (the bends meet on the diagonal)']], show: (f) => f.cornerType === 'overlap' || f.cornerType === 'underlap' },
+        { key: 'gapUnit', type: 'select', label: 'Gap set as', default: 'mm', options: [['mm', 'A distance'], ['pct', 'A share of the thickness']] },
+        { key: 'gap', type: 'expr', label: 'Gap', unit: 'mm', show: (f) => f.gapUnit !== 'pct' },
+        { key: 'gapPct', type: 'expr', label: 'Gap (% of the thickness)', unit: '%', default: 5, show: (f) => f.gapUnit === 'pct' },
+        { key: 'overlapPct', type: 'expr', label: 'Overlap (% of the thickness)', unit: '%', default: 100, show: (f) => (f.cornerType || 'overlap') === 'overlap' || f.cornerType === 'underlap' },
+        { key: 'bendCorner', type: 'select', label: 'Bend region', options: [['vcut', 'V cutout (as formed from the flat; lens-shaped opening)'], ['mitre', 'Closed (the bends meet on the diagonal: a closed 3-bend corner)']], show: (f) => f.cornerType === 'overlap' || f.cornerType === 'underlap' },
+        { key: 'cornerTreat', type: 'select', label: 'Cutout in the bend region', default: 'none', options: [['none', 'None'], ['circle', 'Circular cutout'], ['u', 'U cutout (open to the corner)'], ['v', 'V cutout (open to the corner)'], ['rect', 'Square cutout']] },
+        { key: 'treatSize', type: 'expr', label: (f) => (f.cornerTreat === 'circle' || f.cornerTreat === 'u' ? 'Cutout diameter' : 'Cutout size'), unit: 'mm', default: 4, show: (f) => (f.cornerTreat || 'none') !== 'none' },
+        { key: 'treatOffset', type: 'expr', label: 'Cutout offset (in from the corner)', unit: 'mm', default: 0, show: (f) => (f.cornerTreat || 'none') !== 'none' },
         { key: 'swap', type: 'check', label: 'Swap which flange covers the other', show: (f) => !f.faces?.length && (f.cornerType === 'overlap' || f.cornerType === 'underlap') },
         { key: 'ccHint', type: 'hint', text: 'For corners between flanges (at other angles than 90°, the walls are cut back or run on to meet and the bends are cut in the flat to keep the gap, every edge square to the sheet). Bend region: V cutout runs each bend on as it would form from the flat (a lens-shaped opening is left between them); Closed meets them on the diagonal with the gap.' },
       ],
@@ -762,6 +832,14 @@ const PM_SCHEMAS = {
         { key: 'thickness', type: 'expr', label: (f, a) => (convertDet(f, a)?.kind === 'surface' ? 'Thickness' : 'Thickness (instead of the body\'s)'), unit: 'mm',
           show: (f, a) => f.autoThickness === false || convertDet(f, a)?.kind === 'surface' },
         // (faces to keep: the far side of flanges that stays where it is, the thickness set going the other way there)
+        // (rips: edges left apart, not bent; the faces either side meet at a seam in the flat)
+        { key: 'rips', type: 'faceList', ripPick: true, itemLabel: 'Rip edge', show: (f, a) => convertDet(f, a)?.kind === 'solid' || (convertDet(f, a)?.kind === 'surface' && !convertDet(f, a)?.curved) || !!f.rips?.length,
+          hint: 'Rips (optional): click straight edges of the body to leave apart instead of bending them (a corner of a box, say): the faces either side meet at a seam in the flat pattern.',
+          empty: 'None: where the faces can be reached by bends, they are bent' },
+        { key: 'radiusEdges', type: 'faceList', radPick: true, itemLabel: 'Edge', show: (f, a) => convertDet(f, a)?.kind === 'solid' && convertDet(f, a)?.sharp > 0 || (convertDet(f, a)?.kind === 'surface' && !convertDet(f, a)?.curved) || !!f.radiusEdges?.length,
+          hint: 'Bends of their own (optional): click sharp edges to bend at the radius below instead of the radius for every sharp edge.',
+          empty: 'None: every sharp edge at the one radius' },
+        { key: 'edgeRadius', type: 'expr', label: 'Their bend radius (inside)', unit: 'mm', default: 5, show: (f) => !!f.radiusEdges?.length },
         { key: 'keepFaces', type: 'faceList', keepPick: true, itemLabel: 'Kept face', show: (f, a) => f.autoThickness === false && convertDet(f, a)?.kind !== 'surface',
           hint: 'Faces to keep (optional): click faces on the other side of the sheet from the fixed face that must stay where they are, for example the bottom of a flange that sets an overall height. There the thickness goes the other way; the bends next to them follow.',
           empty: 'None: the thickness goes away from the fixed face everywhere' },
@@ -2028,6 +2106,43 @@ export class UI {
     };
     gauges();
     sm.appendChild(gl);
+    // (the stock sheets flats are cut from, and the rates for a cost estimate)
+    const ss = section('Stock Sheets');
+    {
+      const inp = text(SC.sheetsText(SC.stockSheets(this.prefs)), (v) => {
+        const list = SC.parseSheets(v);
+        if (!list) { a.toast('Write the sheets as width x length, separated by commas: 1200 x 2400, 1500 x 3000', true); return; }
+        this.prefs ||= {};
+        if (SC.sheetsText(list) === SC.sheetsText(SC.STOCK_DEFAULT)) delete this.prefs.stockSheets; else this.prefs.stockSheets = list;
+        this.savePrefs();
+      }, '1200 x 2400, 1500 x 3000');
+      inp.dataset.stockSheets = '';
+      ss.appendChild(this.row('Sheets (mm)', inp));
+      const mg = el('input', { type: 'number', min: '0', step: '1', style: 'width:6em', 'data-sheet-margin': '' });
+      mg.value = SC.sheetMargin(this.prefs);
+      mg.onchange = () => setPref('sheetMargin', Math.max(0, +mg.value || 0), 0);
+      ss.appendChild(this.row('Margin all round (mm)', mg));
+      hint(ss, 'A flat pattern bigger than every sheet is flagged in Body Properties, Flatten and the DXF preview: split it into parts, or cut it from coil.');
+    }
+    const sc = section('Cost Estimate');
+    {
+      const rates = SC.costRates(this.prefs);
+      const setRate = (k, v) => { this.prefs ||= {}; const r = { ...SC.costRates(this.prefs), [k]: v }; this.prefs.sheetCost = r; this.savePrefs(); };
+      const num = (k, label) => {
+        const i = el('input', { type: 'number', min: '0', step: 'any', style: 'width:7em', [`data-rate-${k.toLowerCase()}`]: '' });
+        i.value = rates[k];
+        i.onchange = () => setRate(k, Math.max(0, +i.value || 0));
+        sc.appendChild(this.row(label, i));
+      };
+      sc.appendChild(this.row('Currency', text(rates.currency, (v) => setRate('currency', v), '$')));
+      num('perKg', 'Material, per kg');
+      num('perM', 'Cutting, per metre');
+      num('perPierce', 'Per pierce');
+      num('perBend', 'Per bend');
+      num('setup', 'Setup, per part');
+      sc.appendChild(check("Material by the flat's rectangle (what is cut from the sheet), not its area", rates.gross, (on) => setRate('gross', on)));
+      hint(sc, 'Shown in Body Properties for each sheet metal body. Sheet Metal Cost (on the Sheet Metal tab) lists every sheet metal body of the part and saves it as CSV.');
+    }
 
     // ---- Customize
     newPage('customize', 'Customize');
@@ -2085,6 +2200,7 @@ export class UI {
         ...[['Front', 'front', '1'], ['Back', 'back', '2'], ['Left', 'left', '3'], ['Right', 'right', '4'], ['Top', 'top', '5'], ['Bottom', 'bottom', '6'], ['Isometric', 'iso', '7'], ['Trimetric', 'trimetric', '']]
           .map(([l, v, k]) => ({ label: l, icon: 'views', key: k ? 'Ctrl+' + k : '', action: () => a.viewport.setStandardView(v) })),
         { label: 'Normal To', icon: 'normalTo', key: 'Ctrl+8', action: () => a.normalToSelection() },
+        ...a.frontViewItems(),
         'sep',
         ...this.displayItems(),
         'sep',
@@ -2469,6 +2585,8 @@ export class UI {
         { icon: 'smSketchBend', label: 'Sketched Bend', action: () => a.startFeature('smSketchBend') },
         { icon: 'smJog', label: 'Jog', action: () => a.startFeature('smJog') },
         { icon: 'smCrossBreak', label: 'Cross Break', action: () => a.startFeature('smCrossBreak') },
+        { icon: 'smBreakCorner', label: 'Break Corner', action: () => a.startFeature('smBreakCorner') },
+        { icon: 'smMidSurface', label: 'Mid-Surface', action: () => a.startFeature('smMidSurface') },
         { icon: 'smEtch', label: 'Etch Lines', action: () => a.startFeature('smEtch') },
         { icon: 'smTabSlot', label: 'Tab and Slot', action: () => a.startFeature('smTabSlot') },
         { icon: 'smForm', label: 'Forming Tools', action: () => a.startFeature('smForm') },
@@ -2476,13 +2594,17 @@ export class UI {
         'sep',
         { icon: 'smCornerRelief', label: 'Corner Relief', action: () => a.startFeature('smCornerRelief') },
         { icon: 'smClosedCorner', label: 'Closed Corner', action: () => a.startFeature('smClosedCorner') },
+        { icon: 'smReliefPatch', label: 'Relief Patch', action: () => a.startFeature('smReliefPatch') },
         'sep',
         { icon: 'smUnfold', label: 'Unbend', action: () => a.startFeature('smUnfold') },
         { icon: 'smFold', label: 'Bend', action: () => a.startFeature('smFold') },
         { icon: 'smFlatten', label: 'Flatten', action: () => a.toggleFlatten(), active: !!a.flatView },
         'sep',
+        { icon: 'smRip', label: 'Rip', action: () => a.startFeature('smRip') },
         { icon: 'smConvert', label: 'Convert to Sheet Metal', action: () => a.startFeature('smConvert') },
         { icon: 'sheetCheck', label: 'Sheet Metal Check', action: () => this.showSheetCheck() },
+        { icon: 'mass', label: 'Sheet Metal Cost', action: () => this.showSheetCost() },
+        { icon: 'measure', label: 'Blank Size (drawn part)', action: () => this.showBlankSize() },
         'sep',
         { icon: 'dxf', label: 'Export DXF (flat pattern)', action: () => a.exportSheetDXF() },
         { icon: 'dxfAll', label: 'Export All DXF', action: () => a.exportSheetDXF(null, true) },
@@ -3928,6 +4050,14 @@ export class UI {
       lab.append(cb, document.createTextNode(' ' + label));
       box.appendChild(lab);
     }
+    // (the bend notes in the press brake's own words: a template)
+    const nf = el('input', { type: 'text', spellcheck: 'false', style: 'min-width:16em', placeholder: 'UP 90° R2 (built in)', 'data-note-format': '' });
+    nf.value = st.options.noteFormat || '';
+    nf.onchange = () => { st.options.noteFormat = nf.value.trim(); onChange(); };
+    const nl = el('label', { class: 'dxf-opt' });
+    nl.append(document.createTextNode(tr('Bend note text') + ' '), nf);
+    box.appendChild(nl);
+    box.appendChild(el('div', { class: 'pm-hint' }, esc(`${tr('Words for your press brake, with')} ${NOTE_KEYWORDS.join(' ')}: ${tr('e.g.')} B{N} {DIR} {ANGLE} R{RADIUS} T{T}`)));
     return box;
   }
 
@@ -3956,7 +4086,7 @@ export class UI {
       const left = el('div', { class: 'dxf-left' });
       const cv = el('canvas', { class: 'dxf-canvas', tabindex: '0', 'data-own-escape': true });
       const [w, h] = data.size.map((x) => +x.toFixed(2));
-      const facts = el('div', { class: 'pm-hint' }, esc(`${fileName} · flat size ${w} × ${h} mm · thickness ${+data.t.toFixed(3)} mm · ${(data.bendCount ?? data.bends.length)} bend${(data.bendCount ?? data.bends.length) === 1 ? '' : 's'} (K ${data.K}, R ${+data.R.toFixed(3)})`));
+      const facts = el('div', { class: 'pm-hint' }, esc(`${fileName} · flat size ${w} × ${h} mm · thickness ${+data.t.toFixed(3)} mm · ${(data.bendCount ?? data.bends.length)} bend${(data.bendCount ?? data.bends.length) === 1 ? '' : 's'} (K ${data.K}, R ${+data.R.toFixed(3)})${this.app.sheetFitNote(data.size)}`));
       // the edit bar: what is selected, its layer and line type, delete / undo / restore / fit
       const bar = el('div', { class: 'dxf-bar' });
       const selInfo = el('span', { class: 'dxf-selinfo' });
@@ -4352,7 +4482,7 @@ export class UI {
         <div class="k">Thickness</div><div>${fmt(sm.t, 3)} mm</div>
         <div class="k">Bend radius</div><div>${fmt(sm.R, 3)} mm (inside) · K-factor ${fmt(sm.K, 3)}</div>
         <div class="k">Bends</div><div>${sm.bends}</div>
-        <div class="k">Overall size (flat)</div><div>${fmt(sm.flatSize[0])} × ${fmt(sm.flatSize[1])} mm</div>
+        <div class="k">Overall size (flat)</div><div>${fmt(sm.flatSize[0])} × ${fmt(sm.flatSize[1])} mm${(() => { const r = SC.fitText(sm.flatSize, SC.stockSheets(this.prefs), SC.sheetMargin(this.prefs)); return r ? ` · <span class="${r.ok ? 'pm-hint' : 'bp-warn'}" data-sheet-fit="${r.ok ? 'fits' : 'too-big'}">${esc(r.text)}</span>` : ''; })()}</div>
         <div class="k">Flat area</div><div>${fmt(sm.flatArea, 2)} mm²</div>
         <div class="k">Cut length</div><div><b>${fmt(sm.cutLength ?? 0, 2)} mm</b> · ${sm.pierces ?? 0} pierce${sm.pierces === 1 ? '' : 's'} <span class="pm-hint">(outline + holes and cut-outs, for laser cutting estimates)</span></div>
         <div class="k">Quantity</div><div><input type="number" class="bp-qty" min="1" step="1" style="width:80px"> <span class="pm-hint">per body${a.bodyCount(b) > 1 ? ` · ${a.bodyCount(b)} identical bodies in the part (DXF quantity: this × ${a.bodyCount(b)})` : ''}</span></div>
@@ -4364,6 +4494,17 @@ export class UI {
       fsel.onchange = () => { st.flatSide = fsel.value; };
       kv.appendChild(el('div', { class: 'k' }));
       kv.appendChild(el('div', { class: 'pm-hint' }, 'The side shown in Flatten, exported to DXF and drawn in flat pattern drawing views; bend lines and notes follow it.'));
+      // (a cost estimate from the rates in Settings ▸ Sheet Metal)
+      const costBox = el('div', { 'data-sheet-cost': '' });
+      kv.append(el('div', { class: 'k' }, esc(tr('Cost estimate'))), costBox);
+      const renderCost = () => {
+        const rates = SC.costRates(this.prefs);
+        if (!SC.hasRates(rates)) { costBox.innerHTML = `<span class="pm-hint">${esc(tr('Set the rates in Settings ▸ Sheet Metal (per kg, per metre cut, per pierce, per bend, setup).'))}</span>`; return; }
+        const mat = materialById(st.material) || partMat, c = SC.partCost(sm, mat?.density, rates), cur = rates.currency || '';
+        costBox.innerHTML = `<table class="grid bp-cost">${c.lines.map(([k, q, v]) => `<tr><td>${esc(tr(k))}</td><td class="pm-hint">${esc(q)}</td><td style="text-align:right">${esc(cur)}${v.toFixed(2)}</td></tr>`).join('')}<tr><td><b>${esc(tr('Each'))}</b></td><td></td><td style="text-align:right"><b>${esc(cur)}${c.total.toFixed(2)}</b></td></tr></table>`;
+      };
+      renderCost();
+      matSel.addEventListener('change', renderCost);
       const q = $('.bp-qty', kv);
       q.value = st.qty;
       q.oninput = () => { const v = Math.round(+q.value); if (v >= 1) st.qty = v; };
@@ -4422,7 +4563,7 @@ export class UI {
     items.push({ label: 'Rename', icon: 'rename', action: () => this.renameFeature(f.id) });
     // (feature folders)
     const inFolder = folderOfFeature(a.doc, f.id);
-    if (f.type === 'import' && f.context?.host) items.push({ label: 'Update Context', icon: 'part', action: () => a.updateContext(true) });
+    if (f.context?.host) items.push({ label: 'Update Context', icon: 'part', action: () => a.updateContext(true) });
     if (f.type === 'bodiesToParts') items.push({ label: 'Add Parts…', icon: 'part', action: () => a.b2p.start() });
     if ((f.type === 'plane' || f.type === 'sketch') && !f.published && masterFeature(a.doc)) items.push({ label: (masterFeature(a.doc).publish || []).includes(f.id) ? 'Stop Publishing' : 'Publish to Linked Parts', icon: 'part', action: () => a.b2p.togglePublish(f.id) });
     if (f.type === 'masterImport' && f.master) {
@@ -4530,6 +4671,28 @@ export class UI {
     if (cancel) act.appendChild(el('button', { title: 'Cancel (Esc)', onclick: () => this.app.cancelPM() }, icon('cancel')));
     act.appendChild(el('button', { class: 'pm-help', title: `${tr(title)} in the manual (F1)`, 'aria-label': `${tr(title)} in the manual`, 'data-pm-help': '', onclick: () => this.helpForPM() }, '?'));
     root.appendChild(act);
+  }
+
+  // Named settings of the tool (Saved Settings ▾): put one on the feature, save these settings under a name, delete one.
+  pmPresets(root, f, op) {
+    const a = this.app, T = a.toolMemory;
+    if (!T || !f?.type) return;
+    const act = root.querySelector('.pm-actions');
+    if (!act) return;
+    const btn = el('button', { class: 'pm-presets', title: tr('Saved settings of this tool'), 'aria-label': tr('Saved settings of this tool'), 'data-pm-presets': '' }, '★');
+    btn.onclick = () => {
+      const names = Object.keys(T.presets(f.type, op)).sort((x, y) => x.localeCompare(y));
+      const r = btn.getBoundingClientRect();
+      const items = names.map((n) => ({ label: n, action: () => { if (T.applyPreset(f, op, n)) { a.preview(); this.renderPM(); a.status(`${n}: settings put on ${f.name}.`); } } }));
+      if (items.length) items.push('sep');
+      items.push({ label: tr('Save These Settings As…'), action: async () => {
+        const n = await this.promptText('Save Settings', 'save', 'Name', '');
+        if (n && T.savePreset(f, op, n)) a.status(`Saved as ${n.trim()}: ★ in this tool puts them on again.`);
+      } });
+      for (const n of names) items.push({ label: `${tr('Delete')} ${n}`, action: () => { T.deletePreset(f.type, op, n); a.status(`${n} deleted.`); } });
+      this.showContext(r.left, r.bottom, items);
+    };
+    act.insertBefore(btn, act.querySelector('.pm-help'));
   }
 
   // A variable fillet's radius at each vertex of its runs of edges (the vertices as the last build found them); empty:
@@ -4794,6 +4957,7 @@ export class UI {
     if (f.type === 'surfPlanar') f.edges ||= [];
     if (f.type === 'surfPlanar' && pm.planarEdges === undefined) pm.planarEdges = !!f.edges?.length && !f.profiles.length;
     this.pmHeader(root, iconFor(f), f.name, { next: !!pm.isNew });
+    this.pmPresets(root, f, pm.op ?? f.op ?? null);
     if(f.type==='point'&&f.pointType==='coords')root.appendChild(el('div',{'data-datum-status':'checking',class:'pm-msg'},'Updating preview…'));
     const err = a.result?.errors.get(f.id);
     if (f.type === 'loft' && f.ruled && pm.loftSlot === 'guides') { pm.loftSlot = 'profiles'; pm.loftDraft = null; pm.loftHover = null; }
@@ -5057,7 +5221,7 @@ export class UI {
           if (fd.type === 'direction') options = [...(fd.none ? [['none', 'None']] : []), ...axisChoices(f[fd.key]), ...axisFeats];
           if (fd.type === 'pointSel') options = [['', '— select a reference point —'], ...pointFeats];
           if (fd.type === 'pointRef') options = [['', f[REF_PICKED[fd.key] || 'toVertex'] ? '✔ Vertex picked on the model' : '— click a vertex on the model —'], ...pointFeats];
-          if (fd.type === 'surfaceRef') options = [['', f[REF_PICKED[fd.key] || 'toFace'] ? '✔ Face picked on the model' : '— click a flat face on the model —'], ...Object.entries(STD_PLANES).map(([k, p]) => [k, p.name]), ...before.filter((x) => x.type === 'plane' && !x.suppressed).map((x) => [x.id, x.name])];
+          if (fd.type === 'surfaceRef') options = [['', f[REF_PICKED[fd.key] || 'toFace'] ? '✔ Face picked on the model' : (f.type === 'extrude' && ['toPlane', 'toPlane2'].includes(fd.key) ? '— click a face on the model (flat or curved) —' : '— click a flat face on the model —')], ...Object.entries(STD_PLANES).map(([k, p]) => [k, p.name]), ...before.filter((x) => x.type === 'plane' && !x.suppressed).map((x) => [x.id, x.name])];
           if (fd.type === 'pathSel') options = [['', fd.optional ? '— None —' : '— a sketch, 3D sketch, curve or helix —'], ...before.filter((x) => ['sketch', 'helix', 'sketch3d', 'compCurve', 'projCurve'].includes(x.type) && !x.suppressed && (['sweep','surfSweep'].includes(f.type) && f.profileType === 'circle' || x.id !== f.profile) && !(['sweep','surfSweep'].includes(f.type) && x.id === (fd.key === 'guide' ? f.path : f.guide))).map((x) => [x.id, x.name])];
           if (fd.type === 'threadSize') {
             options = [['auto', 'Automatic (the size that fits the face)'], ...threadList(f.system || 'metric').map((t) => [t.id, t.label]), ['custom', 'Custom…']];
@@ -5476,6 +5640,8 @@ export class UI {
     check('Show dimensions', sk.dimsVisible, () => sk.toggleDims());
     check('Show relations', sk.relsVisible, () => sk.toggleRelations());
     check('Automatic relations while sketching', sk.autoRelations, () => { sk.autoRelations = !sk.autoRelations; });
+    // (GitHub issue 32: kept with the settings, for every sketch)
+    check('Scale the sketch with its first dimension', this.prefs?.scaleFirstDim !== false, (ev) => { this.prefs ||= {}; if (ev.target.checked) delete this.prefs.scaleFirstDim; else this.prefs.scaleFirstDim = false; this.savePrefs(); });
     opts.appendChild(el('div', { class: 'pm-hint' }, 'Keys: <span class="kbd">L</span> line · <span class="kbd">R</span> rectangle · <span class="kbd">C</span> circle · <span class="kbd">A</span> arc · <span class="kbd">N</span> spline · <span class="kbd">P</span> polygon · <span class="kbd">D</span> dimension · <span class="kbd">T</span> trim · <span class="kbd">Q</span> construction · <span class="kbd">S</span> select · <span class="kbd">Del</span> delete · <span class="kbd">Esc</span> cancel'));
   }
 
@@ -5787,8 +5953,8 @@ export class UI {
     sep();
     btn('views', 'View Orientation', (e, b) => {
       const r = b.getBoundingClientRect();
-      this.showContext(r.left, r.bottom + 4, [['Front', 'front', '1'], ['Back', 'back', '2'], ['Left', 'left', '3'], ['Right', 'right', '4'], ['Top', 'top', '5'], ['Bottom', 'bottom', '6'], ['Isometric', 'iso', '7'], ['Trimetric', 'trimetric', '']]
-        .map(([l, v, k]) => ({ label: l, icon: 'views', key: k ? 'Ctrl+' + k : '', action: () => a.viewport.setStandardView(v) })));
+      this.showContext(r.left, r.bottom + 4, [...[['Front', 'front', '1'], ['Back', 'back', '2'], ['Left', 'left', '3'], ['Right', 'right', '4'], ['Top', 'top', '5'], ['Bottom', 'bottom', '6'], ['Isometric', 'iso', '7'], ['Trimetric', 'trimetric', '']]
+        .map(([l, v, k]) => ({ label: l, icon: 'views', key: k ? 'Ctrl+' + k : '', action: () => a.viewport.setStandardView(v) })), 'sep', ...a.frontViewItems()]);
     }, { drop: true });
     btn('display', 'Display Style', (e, b) => {
       const r = b.getBoundingClientRect();
@@ -6422,6 +6588,82 @@ export class UI {
     }
   }
 
+  // Sheet metal cost (design for cost): every sheet metal body of the part (identical ones once, counted), what
+  // making it takes and its cost from the rates in Settings ▸ Sheet Metal; saved as CSV.
+  sheetCostRows() {
+    const a = this.app, seen = new Set(), rows = [];
+    for (const b of (a.result?.bodies || []).filter((x) => x.sheet)) {
+      if (seen.has(b.id)) continue;
+      for (const x of a.identicalBodies(b)) seen.add(x.id);
+      const qty = (bodySettings(a.doc, b.id)?.qty || 1) * a.bodyCount(b);
+      rows.push({ id: b.id, name: a.sheetPartName(b), qty, info: b.sheet, density: b.material?.density || null });
+    }
+    return rows;
+  }
+  async showSheetCost() {
+    const a = this.app, rows = this.sheetCostRows(), rates = SC.costRates(this.prefs), cur = rates.currency || '';
+    if (!rows.length) { a.toast('There is no sheet metal body to cost', true); return; }
+    const sheets = SC.stockSheets(this.prefs), margin = SC.sheetMargin(this.prefs);
+    let sum = 0;
+    const body = rows.map((r) => {
+      const c = SC.partCost(r.info, r.density, rates), fit = SC.fitText(r.info.flatSize, sheets, margin);
+      sum += c.total * r.qty;
+      return `<tr><td>${esc(r.name)}${fit && !fit.ok ? ' <span class="bp-warn" title="' + esc(fit.text) + '">⚠</span>' : ''}</td><td class="num">${r.qty}</td><td class="num">${fmt(r.info.t, 3)}</td><td class="num">${fmt(r.info.flatSize[0], 1)} × ${fmt(r.info.flatSize[1], 1)}</td><td class="num">${fmt(c.massKg, 3)}</td><td class="num">${fmt((r.info.cutLength || 0) / 1000, 3)}</td><td class="num">${r.info.pierces || 0}</td><td class="num">${r.info.bends || 0}</td><td class="num">${esc(cur)}${c.total.toFixed(2)}</td><td class="num">${esc(cur)}${(c.total * r.qty).toFixed(2)}</td></tr>`;
+    }).join('');
+    const html = `<table class="grid" data-sheet-cost-table><tr><th>Part</th><th>Qty</th><th>t (mm)</th><th>Flat (mm)</th><th>Mass (kg)</th><th>Cut (m)</th><th>Pierces</th><th>Bends</th><th>Each</th><th>Total</th></tr>${body}<tr><td colspan="9"><b>Total</b></td><td class="num"><b>${esc(cur)}${sum.toFixed(2)}</b></td></tr></table>`
+      + `<p class="pm-hint" style="margin-top:8px">${SC.hasRates(rates) ? `Material ${esc(cur)}${rates.perKg}/kg (${rates.gross ? "by the flat's rectangle" : "by the flat's area"}), cutting ${esc(cur)}${rates.perM}/m, ${esc(cur)}${rates.perPierce} a pierce, ${esc(cur)}${rates.perBend} a bend, ${esc(cur)}${rates.setup} setup a part.` : 'No rates set yet: Settings ▸ Sheet Metal ▸ Cost Estimate.'} Masses from the bodies' materials (none set: steel, 7.85 g/cm³). ⚠: bigger than every stock sheet.</p>`;
+    const choice = await this.choose('Sheet Metal Cost', 'mass', html, [['csv', 'Export CSV…'], ['settings', 'Rates…'], ['close', 'Close', true]]);
+    if (choice === 'settings') { this.showSettings('sheetmetal'); return; }
+    if (choice === 'csv') {
+      try {
+        const path = await platform.saveBinary(`${a.safeName()} sheet metal cost.csv`, new TextEncoder().encode(SC.costCSV(rows, rates)), 'csv');
+        if (path) a.status('Exported ' + String(path).split(/[\\/]/).pop());
+      } catch (e) { a.toast('Export failed: ' + e.message, true); }
+    }
+  }
+
+  // The blank of a deep drawn round part, from a body (its volume / thickness: the area stays as it is drawn) or a
+  // plain cup's size, and how many draws it takes at the material's limiting draw ratio.
+  async showBlankSize() {
+    const a = this.app, s = a.selection;
+    const sel = s?.kind === 'body' ? a.bodyById(s.id) : (s?.kind === 'face' || s?.kind === 'edge') && s.body != null ? a.result?.bodies?.[s.body] : null;
+    const solids = (a.result?.bodies || []).filter((b) => b.kind !== 'surface');
+    const b = sel && sel.kind !== 'surface' ? sel : solids.length === 1 ? solids[0] : null;
+    let V = null, box = null;
+    if (b) {
+      const mp = G.massProps(a.viewport.bodyInfo(b.index).geometry);
+      V = mp.volume;
+      box = W.toUser(mp.bbox.getSize(new (mp.bbox.min.constructor)()).toArray()).map(Math.abs).sort((x, y) => y - x);
+    }
+    const st = this._blank || { source: b ? 'body' : 'cup', t: b?.sheet?.t ?? 1, d: box ? +box[1].toFixed(2) : 100, h: box ? +box[2].toFixed(2) : 50, r: 5, trim: 0, ldr: 2, redraw: 1.25 };
+    if (b && this._blank?.bodyId !== b.id) { st.source = 'body'; if (box) { st.d = +box[1].toFixed(2); st.h = +box[2].toFixed(2); } if (b.sheet) st.t = b.sheet.t; }
+    const v = await this.promptFields('Blank Size', 'measure', [
+      { key: 'source', label: 'From', type: 'select', value: st.source, options: [...(b ? [['body', `The body ${b.name} (its volume)`]] : []), ['cup', 'A plain cup (sizes below)']] },
+      { key: 't', label: 'Thickness (mm)', value: st.t },
+      { key: 'd', label: 'Cup diameter, to the middle of the wall (mm)', value: st.d },
+      { key: 'h', label: 'Cup height, to the middle of the bottom (mm)', value: st.h },
+      { key: 'r', label: 'Bottom corner radius, to the middle (mm)', value: st.r },
+      { key: 'trim', label: 'Trim allowance, all round (mm)', value: st.trim },
+      { key: 'ldr', label: 'Limiting draw ratio (first draw)', value: st.ldr },
+      { key: 'redraw', label: 'Redraw ratio', value: st.redraw },
+    ], 'The area stays the same as the part is drawn, so the blank comes from the body\'s volume over the thickness (or a cup\'s size). The limiting draw ratio is how far the first draw can take the blank down (D / d): about 2.0 for mild steel, 1.8 to 2.2 by material and lubrication; each redraw about 1.25.');
+    if (!v) return;
+    const n = (k) => { const x = parseFloat(v[k]); return Number.isFinite(x) ? x : NaN; };
+    Object.assign(st, { source: v.source, t: n('t'), d: n('d'), h: n('h'), r: n('r') || 0, trim: n('trim') || 0, ldr: n('ldr'), redraw: n('redraw'), bodyId: b?.id });
+    this._blank = st;
+    if (!(st.t > 0) || !(st.d > 0)) { a.toast('Set the thickness and the cup diameter', true); return; }
+    const D = st.source === 'body' && V ? SC.blankFromVolume(V, st.t, st.trim) : SC.blankForCup(st.d, st.h, st.r, st.trim);
+    if (!(D > 0)) { a.toast('No blank fits those sizes', true); return; }
+    const stages = SC.drawStages(D, st.d, st.ldr, st.redraw), beta = D / st.d;
+    const html = `<div class="kv"><div class="k">Blank diameter</div><div><b>Ø${fmt(D, 2)} mm</b>${st.trim ? ` (with ${fmt(st.trim, 2)} trim all round)` : ''}</div>`
+      + `<div class="k">From</div><div>${st.source === 'body' && V ? `${esc(b.name)}: ${fmt(V, 1)} mm³ / ${fmt(st.t, 3)} mm` : `a cup Ø${fmt(st.d, 2)} × ${fmt(st.h, 2)}, R${fmt(st.r, 2)}`}</div>`
+      + `<div class="k">Draw ratio</div><div>${fmt(beta, 3)} (D / d, to Ø${fmt(st.d, 2)})${beta > st.ldr ? ` <span class="bp-warn">more than ${fmt(st.ldr, 2)}: more than one draw</span>` : ''}</div>`
+      + `<div class="k">Draws</div><div data-blank-draws="${stages.length}">${stages.length} ${stages.length === 1 ? 'draw' : 'draws'}: ${stages.map((x) => 'Ø' + fmt(x, 1)).join(' → ')}</div></div>`
+      + '<p class="pm-hint" style="margin-top:8px">An estimate: thinning at the bottom corner and ironing are not allowed for. Make a trial blank before cutting a batch.</p>';
+    const c = await this.choose('Blank Size', 'measure', html, [['again', 'Change…'], ['close', 'Close', true]]);
+    if (c === 'again') this.showBlankSize();
+  }
+
   // Appearance of a face or a body: a colour (or back to the default).
   showAppearance(target) {
     const a = this.app;
@@ -6698,6 +6940,8 @@ export class UI {
     const key = fd.key || 'faces', pm = a.pm;
     if (!Array.isArray(f[key])) f[key] = [];
     if (fd.sweepSupport) body.appendChild(el('button', { class: 'pm-btn' + (pm.sweepSupportPick ? ' on' : ''), 'data-sweep-support': '', onclick: () => { pm.sweepSupportPick = !pm.sweepSupportPick; pm.planarEdges = false; if (pm.sweepSupportPick) pm.sweepCanvas = false; this.renderPM(); a.updateSketchDisplay(); a.updateEdgeHighlights(); } }, 'Select faces in canvas'));
+    if (fd.ripPick) body.appendChild(el('button', { class: 'pm-btn' + (pm.ripPick ? ' on' : ''), 'data-rip-pick': '', onclick: () => { pm.ripPick = !pm.ripPick; pm.keepPick = false; pm.radPick = false; this.renderPM(); a.updateEdgeHighlights(); } }, pm.ripPick ? 'Done Picking Rip Edges' : 'Pick Rip Edges'));
+    if (fd.radPick) body.appendChild(el('button', { class: 'pm-btn' + (pm.radPick ? ' on' : ''), 'data-rad-pick': '', onclick: () => { pm.radPick = !pm.radPick; pm.ripPick = false; pm.keepPick = false; this.renderPM(); a.updateEdgeHighlights(); } }, pm.radPick ? 'Done Picking Edges' : 'Pick Edges'));
     if (fd.keepPick) body.appendChild(el('button', { class: 'pm-btn' + (pm.keepPick ? ' on' : ''), 'data-keep-pick': '', onclick: () => { pm.keepPick = !pm.keepPick; this.renderPM(); a.updateEdgeHighlights(); } }, pm.keepPick ? 'Done Picking Faces to Keep' : 'Pick Faces to Keep'));
     if (fd.shellThick) body.appendChild(el('button', { class: 'pm-btn' + (pm.shellThickPick ? ' on' : ''), 'data-shell-thick': '', onclick: () => { pm.shellThickPick = !pm.shellThickPick; this.renderPM(); a.updateEdgeHighlights(); } }, 'Select walls in canvas'));
     if (fd.patchSupport) body.appendChild(el('button', { class: 'pm-btn' + (pm.patchSupportPick ? ' on' : ''), 'data-patch-support': '', onclick: () => { pm.patchSupportPick = !pm.patchSupportPick; this.renderPM(); a.updateEdgeHighlights(); } }, 'Select support faces'));

@@ -31,7 +31,7 @@ export const DEFAULT_MAPPING = {
   FORMING: { label: 'Forming marks (cross breaks, forms)', color: 6, ltype: 'DASHDOT' },
   NOTES: { label: 'Bend notes and part info', color: 3, ltype: 'CONTINUOUS' },
 };
-export const DEFAULT_OPTIONS = { bendLines: true, bendNotes: true, bendRegion: false, etch: true, forming: true, partInfo: false };
+export const DEFAULT_OPTIONS = { bendLines: true, bendNotes: true, bendRegion: false, etch: true, forming: true, partInfo: false, noteFormat: '' };
 export const OPTION_LABELS = {
   bendLines: 'Bend lines (centre of each bend)',
   bendNotes: 'Bend notes (direction, angle, radius)',
@@ -40,6 +40,17 @@ export const OPTION_LABELS = {
   forming: 'Forming marks (cross breaks, forms)',
   partInfo: 'Part information (name, material, thickness, quantity, size)',
 };
+
+// A bend note in the press brake's own wording: a template with {DIR} (UP / DOWN), {ANGLE} (bend angle, °),
+// {INCLUDED} (the angle left between the flanges, 180 − bend), {RADIUS} (inside), {T} (thickness), {N} (the bend's
+// number). '' : the built-in note, UP 90° R2.
+export const NOTE_KEYWORDS = ['{DIR}', '{ANGLE}', '{INCLUDED}', '{RADIUS}', '{T}', '{N}'];
+const num = (x) => String(+(+x).toFixed(3));
+export function bendNoteText(format, b) {
+  if (!format || !b) return null;
+  const v = { DIR: b.up ? 'UP' : 'DOWN', ANGLE: num(b.deg), INCLUDED: num(180 - b.deg), RADIUS: num(b.R), T: num(b.t), N: String(b.n ?? '') };
+  return String(format).replace(/\{(DIR|ANGLE|INCLUDED|RADIUS|T|N)\}/gi, (_, k) => v[k.toUpperCase()]);
+}
 
 const KEY = 'razorcad.dxfMapping.v1';
 export function loadDxfSettings() {
@@ -64,7 +75,7 @@ export function selectEnts(ents, options, info = null) {
     if (e.layer === 'FORMING') return options.forming !== false;
     if (e.layer === 'NOTES') return options.bendNotes;
     return true;
-  });
+  }).map((e) => (e.type === 'TEXT' && e.bend && options.noteFormat ? { ...e, text: bendNoteText(options.noteFormat, e.bend) } : e));
   if (options.partInfo && info?.lines?.length) {
     const h = info.h || 3;
     info.lines.forEach((text, i) => out.push({ type: 'TEXT', layer: 'NOTES', p: [0, -h * 2 - i * h * 1.6], h, rot: 0, text, _id: 'info' + i }));

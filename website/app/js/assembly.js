@@ -18,9 +18,10 @@
 import * as THREE from 'three';
 import { icon } from './icons.js';
 import { platform } from './platform.js';
-import { materialById, MATERIALS, DEFAULT_BODY_COLOR, docJSON, stripThumbnail, fileStem, isDefaultName, createFeature, insertFeature, newRev, iconFor, newDoc } from './model.js';
+import { materialById, bodyMaterialId, MATERIALS, DEFAULT_BODY_COLOR, docJSON, stripThumbnail, fileStem, isDefaultName, createFeature, insertFeature, newRev, iconFor, newDoc } from './model.js';
 import { STD_TYPES, makeStdPart, fitToHole, fitLength, stdLengths, lengthLabel, setParts, heightOf } from './stdparts.js';
 import { gauss } from './sketch3dmodel.js';
+import { curvePoints } from './sketchmodel.js';
 import { fmt, evalEquations, isValidName } from './expr.js';
 import { ExplodeTool, explodeOffsets, explodePath, drawExplodeLines, animateExplode } from './explode.js';
 import { hashText, packResult, unpackResult } from './modelcache.js';
@@ -160,11 +161,12 @@ function withPartLooks(mesh, doc, envelope = false) {
   if (envelope) mesh = { ...mesh, bodies: mesh.bodies?.map((b) => ({ ...b, transparency: 0.8 })) };
   const own = doc.bodies || {};
   mesh = meshWithAppearances(mesh, doc.appearances);
-  if (!mesh.bodies?.some((b) => own[b.id]?.color || own[b.id]?.transparent !== undefined)) return mesh;
+  if (!mesh.bodies?.length) return mesh;
+  // (each body's material too: the hatching of its cut face in a section view)
   return { ...mesh, bodies: mesh.bodies.map((b) => {
-    const o = own[b.id];
-    if (!o) return b;
-    return { ...b, ...(o.color ? { color: o.color } : {}), ...(o.transparent !== undefined ? { transparency: o.transparent ? 0.7 : 0 } : {}) };
+    const o = own[b.id], mat = materialById(bodyMaterialId(doc, b.id));
+    if (!o) return { ...b, mat };
+    return { ...b, mat, ...(o.color ? { color: o.color } : {}), ...(o.transparent !== undefined ? { transparency: o.transparent ? 0.7 : 0 } : {}) };
   }) };
 }
 
@@ -363,6 +365,11 @@ export const originRef = (key) => (key === 'origin'
   ? { comp: ORIGIN, kind: 'point', p: [0, 0, 0], what: 'Origin', plane: 'origin' }
   : { comp: ORIGIN, kind: 'plane', p: [0, 0, 0], n: G.STD_PLANES[key].n.slice(), what: G.STD_PLANES[key].name, plane: key });
 const ORIGIN_POSE = { p: [0, 0, 0], q: new THREE.Quaternion() };
+const LAYOUT_SKIP = new Set(['id', 'type', 'name', 'plane', 'rev', 'suppressed', 'parent', 'pictures', 'patterns', 'gearTrains', 'constraints', 'context', 'published', 'visible']);
+const layoutCopy = (f, data) => ({
+  ...Object.fromEntries(Object.entries(JSON.parse(JSON.stringify(f))).filter(([k]) => !LAYOUT_SKIP.has(k))),
+  points: JSON.parse(JSON.stringify(data.points || [])), curves: JSON.parse(JSON.stringify(data.curves || [])), constraints: [],
+});
 // A component's own planes and origin (its part's Front, Top and Right planes and origin, or a sub-assembly's), as
 // mate references in its own coordinates, so they move with it (GitHub issue 27). In the view, plane id 'comp|key'.
 export const compPlaneRef = (comp, key) => (key === 'origin'
@@ -1012,6 +1019,7 @@ export class AssemblyEditor {
     this.vp.setEdgeHighlights?.(null);
     if (this._geoFrame) { cancelAnimationFrame(this._geoFrame.raf); clearTimeout(this._geoFrame.tm); this._geoFrame = null; }
     this._exLines = drawExplodeLines(this.vp, this._exLines, []);
+    this.drawLayout(null, true);
     if (this.display) { this.display.dispose(); if (this.vp.asmView === this.display) this.vp.asmView = null; this.display = null; }
     this.vp.setPlanes([]); this._planeSig = null;
     $('#status-mode').textContent = 'Editing Part';
@@ -1331,6 +1339,7 @@ export class AssemblyEditor {
       const iso = this.isolated && !this.isolated.has(l.comp.id);
       return { mesh: l.comp.transparent ? glassOf(g.mesh) : g.mesh, color: g.color ?? DEFAULT_BODY_COLOR, hidden: !!l.hidden || iso, matrix: tops[l.ci].clone().multiply(l.M) };
     }));
+    this.drawLayout(offs);
     this._exLines = drawExplodeLines(this.vp, this._exLines, this.showLines === false ? [] : [...offs].filter(([id, o]) => Math.hypot(...o) > 1e-9 && this.comp(id)).map(([id]) => explodePath(this.compCenter(this.comp(id)), offs, id)));
     this.highlight();
   }
@@ -2618,15 +2627,15 @@ export class AssemblyEditor {
     return c;
   }
   contextCandidates(c) {
-    return this.doc.components.filter((x) => x.id !== c.id && !this.eff(x).suppressed && !this.eff(x).hidden && this.part(x.part) && !this.isSub(this.part(x.part)));
+    return this.doc.components.filter((x) => x.id !== c.id && !x.layout && !this.eff(x).suppressed && !this.eff(x).hidden && this.part(x.part) && !this.isSub(this.part(x.part)));
   }
   async editInContext(id, pick = null) {
     const a = this.app, c = this.comp(id), p = c && this.part(c.part);
     if (!p) return null;
     if (this.isSub(p) || p.libKey) { a.toast('Edit in Context works on parts made here (not sub-assemblies or library parts)', true); return null; }
     const others = this.contextCandidates(c);
-    if (!others.length) { a.toast('There are no other parts to show in context', true); return null; }
-    let chosen = pick ? others.filter((x) => pick.includes(x.id)) : null;
+    // (no other parts: the part opened with the assembly's planes, and the layout's sketches if there is one)
+    let chosen = pick ? others.filter((x) => pick.includes(x.id)) : others.length ? null : [];
     // (parts that would make a circular reference are left out, with a warning: they take their shape from this one)
     const refuseCircular = async (list) => {
       const bad = list.map((x) => ({ x, via: this.circularVia(p.id, x) })).filter((r) => r.via);
@@ -2650,7 +2659,16 @@ export class AssemblyEditor {
       chosen = await refuseCircular(others.slice(0, 40).filter((_, i) => v['c' + i]));
       if (!chosen.length) return null;
     }
-    if (!chosen.length) { await this.openPart(c.id); this.contextOf = { asmTab: a.tabs[a.tabIndex], comp: c.id }; return { ids: [] }; }
+    if (!chosen.length) {
+      const refs = await this.contextRefs(c).catch(() => []), asmTab0 = a.tabs[a.tabIndex];
+      this.doc.uid ||= newRev() + newRev();
+      await this.openPart(c.id);
+      this.contextOf = { asmTab: asmTab0, comp: c.id };
+      const r = a.doc && a.doc !== this.doc ? this.applyContextRefs(a.doc, refs, c.id, this.doc.uid) : null;
+      if (r?.updated || r?.gone) { a.commit(); await a.rebuild?.(); }
+      a.showBanner(`Editing ${p.name} in ${this.doc.name || 'the assembly'}: features go into ${p.name}`, { label: 'Back to the Assembly', action: () => { a.showBanner(null); if (a.tabs.includes(asmTab0)) a.activateTab(a.tabs.indexOf(asmTab0)); } });
+      return { ids: [] };
+    }
     const ctx = [];
     await a.withProgress?.('Bringing in the context…', async () => {
       for (const x of chosen) {
@@ -2659,6 +2677,7 @@ export class AssemblyEditor {
       }
     }) ?? null;
     if (!ctx.length) return null;
+    const refs = await this.contextRefs(c).catch(() => []);
     const asmTab = a.tabs[a.tabIndex];
     // (the assembly's own id, kept with the context: component ids repeat from one assembly to another)
     this.doc.uid ||= newRev() + newRev();
@@ -2677,6 +2696,7 @@ export class AssemblyEditor {
       }
       made.push(f.id);
     }
+    this.applyContextRefs(doc, refs, c.id, asmUid);
     a.commit();
     await a.rebuild?.();
     const ids = (a.result?.bodies || []).filter((b) => made.includes(String(b.id).split(/[.~]/)[0])).map((b) => b.id);
@@ -2722,10 +2742,166 @@ export class AssemblyEditor {
       f.context = { ...f.context, sig, gone: undefined };
       updated++;
     }
+    // (the assembly's planes and the layout's sketches, for each component the part was edited in context as)
+    const hosts = new Set(doc.features.filter((g) => g.context?.ref && g.context.host && !(g.context.asm && this.doc.uid && g.context.asm !== this.doc.uid)).map((g) => g.context.host));
+    for (const id of hosts) {
+      const host = this.comp(id);
+      if (!host) continue;
+      const r = this.applyContextRefs(doc, await this.contextRefs(host), id, this.doc.uid, force);
+      updated += r.updated; gone += r.gone;
+    }
+    return { updated, gone };
+  }
+
+  // ---------------------------------------------------------------- the layout and the assembly's planes in a part
+  // The assembly's Layout (GitHub issue 21): sketches owned by the assembly, in its coordinates, kept in a part of its
+  // own (a component fixed at the origin, an envelope: out of the BOM, mass, drawings and exports), drawn in the view,
+  // and taken by the parts edited in context. One per assembly.
+  layoutComp() { return this.doc.components.find((c) => c.layout) || null; }
+  async newLayoutSketch() {
+    const a = this.app;
+    // (where to sketch: the plane selected, the assembly's or a flat face of a component)
+    const r0 = this.sel?.kind === 'refs' ? this.sel.refs.find((r) => r.kind === 'plane') : null;
+    const std = r0?.comp === ORIGIN ? r0.plane : null, on = r0 && !std ? this.worldRef(r0) : null;
+    let c = this.layoutComp();
+    if (!c) {
+      const doc = newDoc();
+      doc.name = 'Layout';
+      if (this.doc.upAxis === 'z') doc.upAxis = 'z';
+      if (this.doc.units) doc.units = this.doc.units;
+      const pid = this.addPart(doc, null, null);
+      this.begin();
+      c = { id: this.uid('c'), part: pid, name: 'Layout', config: null, pos: [0, 0, 0], rot: [0, 0, 0, 1], fixed: true, hidden: false, envelope: true, layout: true };
+      this.doc.components.unshift(c);
+      await this.loadParts();
+      this.change('Layout made: its sketches are the assembly\'s, in its coordinates; parts edited in context take them.');
+    }
+    const p = this.part(c.part);
+    if (!p) return null;
+    const asmTab = a.tabs[a.tabIndex], others = this.contextCandidates(c).map((x) => x.id);
+    if (others.length) { if (!(await this.editInContext(c.id, others))) return c; }
+    else {
+      await this.openPart(c.id);
+      this.contextOf = { asmTab, comp: c.id };
+      a.showBanner(`Editing the layout of ${this.doc.name || 'the assembly'}: its origin is the assembly's`, { label: 'Back to the Assembly', action: () => { a.showBanner(null); if (a.tabs.includes(asmTab)) a.activateTab(a.tabs.indexOf(asmTab)); } });
+    }
+    if (a.mode !== 'part') return c;
+    if (std) a.createSketchOn({ ref: std });
+    else if (on?.n) {
+      const gi = a.viewport.faceIndexNear?.(on.p), face = gi != null && gi >= 0 ? a.viewport.faceInfo(gi) : null;
+      if (face?.planar) a.createSketchOn(a.faceSketchPlane(face, on.p));
+    }
+    if (a.mode !== 'sketch') a.status('Layout: click Sketch on a plane (the layout\'s planes are the assembly\'s) or on a face of the other parts. Back to the Assembly when done.');
+    return c;
+  }
+  // The layout's sketches as built (cached by the layout part as it is): [{ key, name, frame, data }] in the layout's
+  // coordinates
+  async layoutSketches(L) {
+    const p = L && this.part(L.part);
+    if (!p?.doc) return [];
+    const doc = this.contextDoc(L), key = hash(JSON.stringify(doc));
+    this._layoutBuilt ||= new Map();
+    const got = this._layoutBuilt.get(p.id);
+    if (got?.key === key) return got.list;
+    const pool = this.app.kernelPool || this.app.kernel;
+    const r = await pool.request('rebuild', { doc: JSON.stringify(doc) }, 'asm-parts');
+    const list = (doc.features || []).filter((f) => f.type === 'sketch' && !f.suppressed && r?.sketches?.[f.id])
+      .map((f) => ({ key: f.id, name: f.name, frame: r.sketches[f.id].frame, data: r.sketches[f.id].data }));
+    this._layoutBuilt.set(p.id, { key, list });
+    return list;
+  }
+  // The layout's sketches drawn where the assembly has them (thin blue lines, construction dashed); built first when
+  // the layout changed (then drawn again). off: taken away (the tab put behind).
+  drawLayout(offs = null, off = false) {
+    const vp = this.vp;
+    if (this._layoutLines) { vp.overlayGroup.remove(this._layoutLines); this._layoutLines.traverse((o) => { o.geometry?.dispose(); o.material?.dispose?.(); }); this._layoutLines = null; }
+    if (off) return;
+    const L = this.layoutComp();
+    if (!L || this.eff(L).suppressed || this.eff(L).hidden || !this.part(L.part)?.doc) return;
+    const p = this.part(L.part), key = hash(JSON.stringify(this.contextDoc(L))), got = this._layoutBuilt?.get(p.id);
+    if (got?.key !== key) {
+      if (this._layoutBuilding !== key) {
+        this._layoutBuilding = key;
+        this.layoutSketches(L).then(() => { if (this.isActive()) this.drawLayout(this.offsets()); }).catch(() => {}).finally(() => { if (this._layoutBuilding === key) this._layoutBuilding = null; });
+      }
+      if (!got) return;
+    }
+    let ps = poseOf(L);
+    const o = offs?.get?.(L.id);
+    if (o) ps = { p: add(ps.p, o), q: ps.q };
+    const grp = new THREE.Group(), V = (x) => new THREE.Vector3(...x);
+    for (const sk of got.list) {
+      const fr = sk.frame, O = V(toWorld(ps, fr.o)), U = V(dirWorld(ps, fr.u)), Vv = V(dirWorld(ps, fr.v));
+      for (const construction of [false, true]) {
+        const pts = [];
+        for (const cv of sk.data.curves || []) {
+          if (cv.ctrlOf || !!cv.construction !== construction) continue;
+          let q2;
+          try { q2 = curvePoints(sk.data, cv); } catch { continue; }
+          for (let i = 0; i + 1 < q2.length; i++) pts.push(O.clone().addScaledVector(U, q2[i][0]).addScaledVector(Vv, q2[i][1]), O.clone().addScaledVector(U, q2[i + 1][0]).addScaledVector(Vv, q2[i + 1][1]));
+        }
+        if (!pts.length) continue;
+        const g = new THREE.BufferGeometry().setFromPoints(pts);
+        const m = construction ? new THREE.LineDashedMaterial({ color: 0x2563eb, dashSize: 2, gapSize: 2, depthTest: false, transparent: true, opacity: 0.7 }) : new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false, transparent: true, opacity: 0.9 });
+        const l = new THREE.LineSegments(g, m);
+        if (construction) l.computeLineDistances();
+        l.renderOrder = 14;
+        grp.add(l);
+      }
+    }
+    grp.userData.layout = got.list.length;
+    vp.overlayGroup.add(grp);
+    this._layoutLines = grp;
+    vp.requestRender?.();
+  }
+  // A frame given in `from`'s coordinates (the assembly's: ORIGIN_POSE) as the part of component host has it
+  intoHost(host, fr, from = ORIGIN_POSE) {
+    const P0 = poseOf(host), inv = P0.q.clone().invert();
+    const pt = (x) => applyQ(inv, sub(toWorld(from, x), P0.p)).map(r6), dir = (d) => applyQ(inv, dirWorld(from, d)).map(r6);
+    return { o: pt(fr.o), u: dir(fr.u), v: dir(fr.v), n: dir(fr.n) };
+  }
+  // What a part edited in context as component host takes besides the other parts: the assembly's Front, Top and
+  // Right Planes (GitHub issue 27) and the layout's sketches. [{ key, kind, name, want }]
+  async contextRefs(host) {
+    const out = Object.keys(G.STD_PLANES).map((key) => ({ key: 'asm:' + key, kind: 'plane', name: `Assembly ${G.STD_PLANES[key].name}`, want: { fixedFrame: this.intoHost(host, G.frameToJSON(G.stdFrame(key))) } }));
+    const L = this.layoutComp();
+    if (L && L.id !== host.id && !this.eff(L).suppressed) {
+      for (const sk of await this.layoutSketches(L)) out.push({ key: `layout:${sk.key}`, kind: 'sketch', name: `Layout: ${sk.name}`, want: { ...layoutCopy({}, sk.data), plane: { ref: 'face', frame: this.intoHost(host, sk.frame, poseOf(L)) } } });
+    }
+    return out;
+  }
+  // Those put into (or brought up to date in) a part's doc, at the top of its tree; those no longer there suppressed.
+  // Returns { updated, gone } (truthy when anything changed).
+  applyContextRefs(doc, refs, hostId, asmUid, force = false) {
+    let updated = 0, gone = 0, at = 0;
+    const mine = (g) => g.context?.ref && g.context.host === hostId;
+    while (doc.features[at] && mine(doc.features[at])) at++;
+    for (const r of refs) {
+      const sig = hash(JSON.stringify(r.want));
+      const cur = doc.features.find((g) => mine(g) && g.context.ref === r.key);
+      if (cur) {
+        if (!force && cur.context.sig === sig && !cur.context.gone) continue;
+        Object.assign(cur, r.want, { rev: newRev(), context: { ...cur.context, sig, gone: undefined }, suppressed: cur.context.gone ? false : cur.suppressed });
+        updated++;
+        continue;
+      }
+      const f = createFeature(doc, r.kind, { name: r.name, ...r.want, ...(r.kind === 'plane' ? { visible: false } : {}), context: { ref: r.key, host: hostId, asm: asmUid, sig } });
+      doc.features.splice(at++, 0, f);
+      updated++;
+    }
+    const keys = new Set(refs.map((r) => r.key));
+    for (const g of doc.features) if (mine(g) && !keys.has(g.context.ref) && !g.context.gone) { g.suppressed = true; g.context = { ...g.context, gone: true }; gone++; }
     return { updated, gone };
   }
   compMenu(c) {
     const sub = this.isSub(this.part(c.part));
+    if (c.layout) return [
+      { label: 'Edit Layout', icon: 'sketch', action: () => this.newLayoutSketch() },
+      this.eff(c).hidden ? { label: 'Show', icon: 'show', action: () => this.setHidden(c.id, false) } : { label: 'Hide', icon: 'hide', action: () => this.setHidden(c.id, true) },
+      this.eff(c).suppressed ? { label: 'Unsuppress', icon: 'suppress', action: () => this.setSuppressed(c.id, false) } : { label: 'Suppress', icon: 'suppress', action: () => this.setSuppressed(c.id, true) },
+      'sep',
+      { label: 'Delete', icon: 'trash', key: 'Del', action: () => this.deleteComponent(c.id) },
+    ];
     return [
       ...(sub ? [] : [{ label: 'Edit Part', icon: 'edit', action: () => this.editPart(c.id) }]),
       { label: sub ? 'Open Sub-assembly' : 'Open Part', icon: sub ? 'assembly' : 'part', action: () => this.openPart(c.id) },
@@ -3440,6 +3616,7 @@ export class AssemblyEditor {
       assembly: [
         { icon: 'insertComponent', label: 'Insert Components', action: () => this.insertComponents() },
         { icon: 'part', label: 'New Part', action: () => this.newPartInPlace() },
+        { icon: 'sketch', label: 'Layout Sketch', action: () => this.newLayoutSketch() },
         { icon: 'stdParts', label: 'Standard Parts', action: () => this.standardParts() },
         { icon: 'stdParts', label: 'Fasten All Holes', action: () => this.autoFastenDialog() },
         { icon: 'equations', label: 'Equations', action: () => this.showEquations() },
@@ -3529,6 +3706,7 @@ export class AssemblyEditor {
         { label: 'Isometric', icon: 'views', key: 'Ctrl+7', action: () => this.vp.setStandardView('iso') },
         { label: 'Front', icon: 'views', key: 'Ctrl+1', action: () => this.vp.setStandardView('front') },
         { label: 'Top', icon: 'views', key: 'Ctrl+5', action: () => this.vp.setStandardView('top') },
+        ...this.app.frontViewItems(),
         'sep',
         ...this.app.ui.visibilityItems(this),
         'sep',
@@ -3537,6 +3715,7 @@ export class AssemblyEditor {
       Insert: [
         { label: 'Components…', icon: 'insertComponent', action: () => this.insertComponents() },
         { label: 'New Part (in place)', icon: 'part', action: () => this.newPartInPlace() },
+        { label: 'Layout Sketch', icon: 'sketch', action: () => this.newLayoutSketch() },
         { label: 'Standard Parts…', icon: 'stdParts', action: () => this.standardParts() },
         { label: 'Assembly Hole…', icon: 'asmHole', action: () => this.startAsmFeature('hole') },
         { label: 'Assembly Cut…', icon: 'asmCut', action: () => this.startAsmFeature('cut') },
@@ -3671,11 +3850,11 @@ export class AssemblyEditor {
       row({
         ic: isSub ? 'assembly' : 'component', label: prefix + c.name, depth: 1, cls: (e.hidden ? 'hidden-item' : '') + (e.suppressed ? ' suppressed' : ''),
         twisty: has ? (open ? '▼' : '▶') : '', onTwisty: has ? () => { if (open) this._openSubs.delete(c.id); else this._openSubs.add(c.id); this.renderTree(); } : null,
-        sub: c.envelope ? '(envelope)' : this.partConfigs(p).length > 1 ? `(${this.configName(p, e.config)})` : '',
-        title: c.envelope ? 'Envelope: a reference for modelling, not in the BOM, mass, drawings, exports or interference checks' : c.fixed ? 'Fixed in place' : dof > 0 || !mated ? `Under defined: it can still move (${mated ? dof : 6} degree${(mated ? dof : 6) === 1 ? '' : 's'} of freedom) — drag it, or add mates` : 'Fully defined by its mates',
+        sub: c.layout ? '(layout)' : c.envelope ? '(envelope)' : this.partConfigs(p).length > 1 ? `(${this.configName(p, e.config)})` : '',
+        title: c.layout ? 'Layout: the assembly\'s own sketches, in its coordinates (double-click to edit them); parts edited in context take them' : c.envelope ? 'Envelope: a reference for modelling, not in the BOM, mass, drawings, exports or interference checks' : c.fixed ? 'Fixed in place' : dof > 0 || !mated ? `Under defined: it can still move (${mated ? dof : 6} degree${(mated ? dof : 6) === 1 ? '' : 's'} of freedom) — drag it, or add mates` : 'Fully defined by its mates',
         selected: this.sel?.kind === 'comp' && this.sel.id === c.id,
         onClick: () => this.select({ kind: 'comp', id: c.id }),
-        onDbl: () => this.openPart(c.id),
+        onDbl: () => (c.layout ? this.newLayoutSketch() : this.openPart(c.id)),
         menu: () => this.compMenu(c),
         vis: e.suppressed ? null : { on: !e.hidden, toggle: () => this.setHidden(c.id, !e.hidden) },
       });

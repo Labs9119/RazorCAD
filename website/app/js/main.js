@@ -54,6 +54,7 @@ import * as AP from './appearances.js';
 import { glb, viewportBodies } from './gltf.js';
 import * as DIM from './dimids.js';
 import { exportOptions, kernelExportOpts, stepHeader } from './exportopts.js';
+import * as SC from './sheetcost.js';
 
 // Saved parts are auto-saved next to their file at most this often while they have unsaved changes.
 const AUTOSAVE_MS = 20000;
@@ -79,6 +80,7 @@ const SKETCH_OR_3D = new Set(['smTransition', 'hole', 'boss', 'snapHook', 'nutPo
 class App {
   constructor() {
     this.viewport = new Viewport($('#viewport'), $('#c'), $('#labels'));
+    this.viewport.frontOf = () => this.frontDoc()?.viewFront || null;
     this.annot3d = new Annotations3D(this);
     this.history = new M.History();
     this.sketcher = new Sketcher(this);
@@ -865,6 +867,10 @@ class App {
     const offs = this.bodyOffsets();
     const exKey = offs.size ? JSON.stringify([...offs]) : '';
     const sig = `${this.result.body?.key}|${colors.join(',')}|${[...hidden].join(',')}|${[...glass].join(',')}|${faces}|${exKey}`;
+    // (each body's material: the hatching of its cut face in a section view)
+    const mats = (this.result.bodies || []).map((b) => M.materialById(M.bodyMaterialId(this.doc, b.id)));
+    const matKey = mats.map((m) => m?.id || '').join(',');
+    if (matKey !== this._capMatKey) { this._capMatKey = matKey; this.viewport.capMaterials = mats; if (sig === this._bodySig && this.viewport.section) this.viewport._updateSectionCaps(); }
     if (!force && sig === this._bodySig && (this.viewport.mesh === this.result.body || exKey)) return;
     this._bodySig = sig;
     const byIndex = new Map();
@@ -1682,10 +1688,16 @@ class App {
     if (data.flip) fr.n = fr.n.clone().negate();
     this.viewport.showFlat({ mesh: data.mesh, lines: this.flatLines(data), frame: fr });
     const [w, h] = data.size.map((x) => +x.toFixed(2));
-    this.showBanner(`Flat pattern of ${this.sheetPartName(b)}: ${w} × ${h} mm, ${(data.bendCount ?? data.bends.length)} bend${(data.bendCount ?? data.bends.length) === 1 ? '' : 's'}, seen from the ${data.flip ? 'bottom' : 'top'} face${data.stale ? ` (not including ${data.stale})` : ''}`,
+    this.showBanner(`Flat pattern of ${this.sheetPartName(b)}: ${w} × ${h} mm, ${(data.bendCount ?? data.bends.length)} bend${(data.bendCount ?? data.bends.length) === 1 ? '' : 's'}, seen from the ${data.flip ? 'bottom' : 'top'} face${data.stale ? ` (not including ${data.stale})` : ''}${this.sheetFitNote(data.size)}`,
       [{ label: 'Export DXF…', action: () => this.exportSheetDXF(b.id) }, { label: 'Exit Flatten', action: () => this.exitFlatten() }]);
     this.status('Flat pattern. Red bend lines bend up, blue ones down (seen from this side). Export DXF… saves it; Esc or Flatten again goes back.');
     this.ui.refreshCommandStates();
+  }
+
+  // ' · Fits a 1200 × 2400 sheet' or the warning when a flat is bigger than every stock sheet (Settings ▸ Sheet Metal)
+  sheetFitNote(size) {
+    const r = size && SC.fitText(size, SC.stockSheets(this.ui.prefs), SC.sheetMargin(this.ui.prefs));
+    return r ? ` · ${r.text}` : '';
   }
 
   exitFlatten() {
@@ -2506,7 +2518,7 @@ class App {
   // A part edited in context: its context bodies brought up to date from the open assembly they came from (the other
   // parts changed or moved) when the part comes to the front, or when asked (force: all of them again).
   async updateContext(force = false) {
-    const doc = this.doc, ctx = doc?.features?.filter((f) => f.type === 'import' && f.context?.host) || [];
+    const doc = this.doc, ctx = doc?.features?.filter((f) => f.context?.host) || [];
     if (!ctx.length || this.mode === 'drawing') return null;
     // (the assembly the context came from: by its id (component ids repeat from one assembly to another); else, for
     // context made before assemblies had one or an assembly not saved since, one with the host component)
@@ -2519,7 +2531,7 @@ class App {
     if (r.updated || r.gone) {
       this.commit();
       await this.rebuild();
-      this.status(`Context from ${asm.doc.name || 'the assembly'}: ${r.updated ? `${r.updated} part${r.updated === 1 ? '' : 's'} brought up to date` : ''}${r.updated && r.gone ? ', ' : ''}${r.gone ? `${r.gone} no longer in it (suppressed)` : ''}.`);
+      this.status(`Context from ${asm.doc.name || 'the assembly'}: ${r.updated ? `${r.updated} item${r.updated === 1 ? '' : 's'} brought up to date` : ''}${r.updated && r.gone ? ', ' : ''}${r.gone ? `${r.gone} no longer in it (suppressed)` : ''}.`);
     } else if (force) this.status('The context is up to date.');
     return r;
   }
@@ -3106,6 +3118,13 @@ class App {
     return true;
   }
 
+  // An extrusion's end being picked (not its start): a curved face may be taken as well as a flat one
+  curvedEndPick() {
+    const f = this.pm?.feature;
+    if (f?.type !== 'extrude' || this.pm.extrudeSurfaceSlot === 'start') return false;
+    const end = this.pm.extrudeSurfaceSlot === 'end2' && f.side2 ? f.end2 : f.end;
+    return ['upToSurface', 'offsetSurface'].includes(end);
+  }
   loftPicking() { return this.sweepPicking() || this.pm?.kind === 'feature' && (['loft', 'surfLoft'].includes(this.pm.feature.type) && !this.pm.loftEndSlot || (this.pm.feature.type === 'extrude' && this.pm.extrudePick !== false) || (this.pm.feature.type === 'surfPlanar' && !this.pm.planarEdges) || (['revolve','surfExtrude','surfRevolve'].includes(this.pm.feature.type) && this.pm.profilePick!==false && !this.pm.planarEdges)); }
 
   modelLoftPicking() { return this.pm?.kind==='feature'&&this.pm.feature.type==='surfLoft'&&!this.pm.loftEndSlot&&(this.pm.loftSlot||'profiles')==='profiles'&&this.pm.loftModelEdges; }
@@ -3321,7 +3340,7 @@ class App {
     if (f.type === 'hole' && this.pm.holeEndPick && ['upToSurface', 'offsetSurface'].includes(f.end)) return 'face';
     if (f.type === 'boss' || f.type === 'snapHook') return 'faces';
     if (f.type === 'lipGroove') return 'flatface';
-    if (f.type === 'shell' || f.type === 'surfOffset' || f.type === 'surfCopy' || f.type === 'hole' || f.type === 'smClosedCorner' || f.type === 'smCrossBreak' || f.type === 'smEndFlange' || f.type === 'smGusset' || (f.type === 'smForm' && f.formType !== 'louver')) return 'faces';
+    if (f.type === 'shell' || f.type === 'surfOffset' || f.type === 'surfCopy' || f.type === 'hole' || f.type === 'smClosedCorner' || f.type === 'smCornerRelief' || f.type === 'smReliefPatch' || f.type === 'smCrossBreak' || f.type === 'smBreakCorner' || f.type === 'smEndFlange' || f.type === 'smGusset' || (f.type === 'smForm' && f.formType !== 'louver')) return 'faces';
     const scoped = (f.type === 'extrude' || f.type === 'revolve') && (f.op === 'cut' || f.op === 'intersect') && f.scopeAll === false;
     if (f.type === 'deleteBody' || f.type === 'deleteSurface') return 'body';
     if (f.type === 'axis' && f.axisType === 'cylinder') return 'cylface';
@@ -3329,9 +3348,11 @@ class App {
     if (f.type === 'sketch3d') return 'vertex'; // (a clicked vertex adds a point)
     if (f.type === 'smUnfold') return 'flatface';
     if (f.type === 'smTabSlot') return f.edge ? 'flatface' : 'edge'; // (the tab edge first, then the slot face)
+    if (f.type === 'smConvert' && (this.pm.ripPick || this.pm.radPick)) return 'edge'; // (rip edges, edges at a radius of their own)
     if (f.type === 'smConvert' && this.pm.keepPick) return 'faces'; // (faces to keep, behind flanges)
     if (f.type === 'smConvert') return 'anyface'; // (a curved surface can be converted too)
-    if (f.type === 'smFlange' || f.type === 'smHem' || f.type === 'smProfileFlange') return 'edge';
+    if (f.type === 'smMidSurface') return 'anyface';
+    if (f.type === 'smFlange' || f.type === 'smHem' || f.type === 'smProfileFlange' || f.type === 'smRip') return 'edge';
     if (f.type === 'surfFill') return this.pm.patchSupportPick ? 'faces' : 'edge';
     if (f.type === 'surfExtend') return 'edge';
     if (f.type === 'boundarySurf' && (f.continuity || 'G0') !== 'G0' && this.pm.patchSupportPick) return 'faces';
@@ -3339,7 +3360,7 @@ class App {
     if (f.type === 'ruledSurface' || f.type === 'compCurve') return 'edge';
     if (['split','splitLine'].includes(f.type)) return this.pm.splitSlot==='tool'?'anyface':f.type==='split'?'body':'faces';
     if (f.type === 'projCurve' || f.type === 'flattenSurf') return 'faces';
-    if (['smCornerRelief', 'smFold', 'defeature'].includes(f.type)) return 'body';
+    if (['smFold', 'defeature'].includes(f.type)) return 'body';
     if (f.type === 'wrap') return 'anyface';
     if (['revolve', 'surfRevolve'].includes(f.type) && this.pm.revolveEndPick && f.extent === 'upToVertex') return 'vertex';
     if (['revolve', 'surfRevolve'].includes(f.type) && this.pm.revolveEndPick && f.extent === 'upToSurface') return 'face';
@@ -3415,8 +3436,16 @@ class App {
       return;
     }
     if (mode === 'edge') {
+      if (f.type === 'smConvert') {
+        // (a rip edge, or an edge at a radius of its own, added or taken off again)
+        const L = this.pm.radPick ? (f.radiusEdges ||= []) : (f.rips ||= []);
+        const i = L.findIndex((x) => this.viewport.edgeIndexForPoint(x.p) === hit.index);
+        if (i >= 0) L.splice(i, 1); else L.push({ p: hit.edge.mid });
+        this.ui.renderPM(); this.updateEdgeHighlights(); this.preview();
+        return;
+      }
       if (['surfFill','surfPlanar','surfExtrude','surfRevolve','sweep','surfSweep'].includes(f.type) && f.chainSelection) { this.pickPatchChain(hit); return; }
-      if (f.type === 'fillet' || f.type === 'chamfer' || f.type === 'smFlange' || f.type === 'smHem' || f.type === 'smProfileFlange' || f.type === 'surfFill' || f.type === 'surfPlanar' || (['surfExtrude', 'surfRevolve', 'sweep', 'surfSweep'].includes(f.type) && this.pm.planarEdges) || f.type === 'surfExtend' || f.type === 'ruledSurface' || f.type === 'compCurve') {
+      if (f.type === 'fillet' || f.type === 'chamfer' || f.type === 'smFlange' || f.type === 'smHem' || f.type === 'smProfileFlange' || f.type === 'smRip' || f.type === 'surfFill' || f.type === 'surfPlanar' || (['surfExtrude', 'surfRevolve', 'sweep', 'surfSweep'].includes(f.type) && this.pm.planarEdges) || f.type === 'surfExtend' || f.type === 'ruledSurface' || f.type === 'compCurve') {
         const i = f.edges.findIndex((x) => this.viewport.edgeIndexForPoint(x.p) === hit.index);
         if (i >= 0) f.edges.splice(i, 1);
         else { f.edges ||= []; f.edges.push({ p: hit.edge.mid, ...(['surfPlanar', 'surfExtrude', 'surfRevolve', 'sweep', 'surfSweep'].includes(f.type) ? {body:this.result.bodies?.[this.viewport.edgeBody[hit.index]]?.id} : {}) }); }
@@ -3515,7 +3544,7 @@ class App {
       vp.setVertexMarkers(hs?.length ? { selected: hs.filter((x) => !x.off).map((x) => x.p), hover: this._ffDrag ? hs[this._ffDrag.i]?.p ?? null : null } : null);
     }
     if (mode === 'edge') {
-      const refs = this.modelLoftPicking()?[...(f.profiles||[]).filter(LR.isModelEdgeChain).flatMap(r=>r.edges),...(this.pm.loftModelDraft?.edges||[])]:['fillet','chamfer','smFlange','smHem','smProfileFlange','surfFill','surfPlanar'].includes(f.type) ? (f.edges || []) : f.edge ? [f.edge] : [];
+      const refs = this.modelLoftPicking()?[...(f.profiles||[]).filter(LR.isModelEdgeChain).flatMap(r=>r.edges),...(this.pm.loftModelDraft?.edges||[])]:['fillet','chamfer','smFlange','smHem','smProfileFlange','smRip','surfFill','surfPlanar'].includes(f.type) ? (f.edges || []) : f.type === 'smConvert' ? (this.pm.radPick ? (f.radiusEdges || []) : (f.rips || [])) : f.edge ? [f.edge] : [];
       const selected = refs.map((e) => vp.edgeIndexForPoint(e.p)).filter((i) => i >= 0);
       vp.setEdgeHighlights({ selected, hover: this.hoverEdge ?? null });
       // (a variable fillet's points along its edges: where the panel puts them, so a drag moves them at once; else
@@ -4598,6 +4627,7 @@ class App {
     const p = this.pickAt(e);
     if (mode === 'face' && p?.kind === 'face') {
       const face = this.viewport.faceInfo(p.hit.face);
+      if (!face.planar && this.curvedEndPick()) { this.applyModelPick({ p: p.hit.point.toArray() }); return; }
       if (!face.planar) { this.toast('Select a flat face or a plane'); return; }
       this.applyModelPick({ p: p.hit.point.toArray(), n: face.normal.toArray() });
       return;
@@ -4911,6 +4941,7 @@ class App {
       }
       items.push({ label: 'Zoom to Fit', icon: 'zoomfit', key: 'F', action: () => this.viewport.zoomToFit() });
       for (const [l, v] of [['Front', 'front'], ['Top', 'top'], ['Right', 'right'], ['Isometric', 'iso']]) items.push({ label: l, icon: 'views', action: () => this.viewport.setStandardView(v) });
+      items.push(...this.frontViewItems());
       items.push('sep');
       items.push({ label: this.showHiddenMode ? 'Done Showing Hidden Bodies' : 'Show Hidden Bodies', icon: 'hiddenBodies', action: () => this.toggleShowHidden(), disabled: !this.showHiddenMode && !(this.result?.bodies || []).some((b) => this.isBodyHidden(b.id)) });
       if (this.isolated) items.push({ label: 'Exit Isolate', icon: 'isolate', action: () => this.exitIsolate() });
@@ -5323,11 +5354,11 @@ class App {
     }
     // sheet metal: features on an existing sheet metal body need one
     const sheets = (this.result?.bodies || []).filter((b) => b.sheet);
-    if (['smFlange', 'smHem', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange'].includes(type) && !sheets.length) {
+    if (['smReliefPatch', 'smFlange', 'smHem', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smCrossBreak', 'smBreakCorner', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange'].includes(type) && !sheets.length) {
       this.toast('There is no sheet metal body yet: start with a Base Flange (or Convert to Sheet Metal)', true);
       return;
     }
-    if (type === 'smFlange' || type === 'smHem' || type === 'smProfileFlange') props.edges = sel?.kind === 'edge' ? [{ p: sel.p }] : [];
+    if (type === 'smFlange' || type === 'smHem' || type === 'smProfileFlange' || type === 'smRip') props.edges = sel?.kind === 'edge' ? [{ p: sel.p }] : [];
     if (type === 'smConvert' && sel?.kind === 'face') props.face = { p: sel.point || sel.face.center.toArray(), ...(sel.face.planar ? { n: sel.face.normal.toArray() } : {}), ...(this.result.bodies?.[sel.body]?.id ? { body: this.result.bodies[sel.body].id } : {}) };
     if (type === 'smUnfold' && sel?.kind === 'face' && sel.face.planar) props.face = { p: sel.point || sel.face.center.toArray(), n: sel.face.normal.toArray() };
     if (type === 'axis' && sel?.kind === 'edge') { props.axisType = 'edge'; props.edge = { p: sel.p }; }
@@ -5387,7 +5418,7 @@ class App {
       if (!this.result.bodies?.some((b) => b.kind !== 'surface')) { this.toast('There is no part to put a flange on', true); return; }
       props.faces = sel?.kind === 'face' && sel.face.planar ? [{ p: sel.point || sel.face.center.toArray(), n: sel.face.normal.toArray() }] : [];
     }
-    if (type === 'smCrossBreak') props.faces = sel?.kind === 'face' && sel.face.planar ? [{ p: sel.point || sel.face.center.toArray(), n: sel.face.normal.toArray() }] : [];
+    if (type === 'smCrossBreak' || type === 'smBreakCorner' || type === 'smReliefPatch') props.faces = sel?.kind === 'face' && sel.face.planar ? [{ p: sel.point || sel.face.center.toArray(), n: sel.face.normal.toArray() }] : [];
     if (type === 'shell' || type === 'surfOffset' || type === 'surfCopy') {
       if (!this.result.body && type === 'shell') { this.toast('There is no solid body to shell', true); return; }
       props.faces = sel?.kind === 'face' ? [{ p: sel.point || sel.face.center.toArray(), ...(sel.face.planar ? { n: sel.face.normal.toArray() } : {}) }] : [];
@@ -6103,6 +6134,43 @@ class App {
   }
 
   // ------------------------------------------------------------ view helpers
+  // The part or assembly whose standard views are on screen (its own Front kept in it as viewFront), or null
+  frontDoc() {
+    if (this.mode === 'drawing') return this.drawing?.doc?.kind === 'assembly' ? this.drawing.doc : null;
+    return this.doc || null;
+  }
+  // Set as Front (GitHub issue 33): Front from the view as it is now, or from the plane, flat face or sketch selected
+  // (looking straight at it); Back, Left, Right, Top, Bottom and the isometric views follow. Saved with the part or
+  // assembly. reset: Front as built in again.
+  setFrontView(reset = false) {
+    const d = this.frontDoc();
+    if (!d) { this.toast('Open a part or an assembly first'); return; }
+    if (reset) {
+      if (!d.viewFront) { this.status('Front is already the standard one'); return; }
+      delete d.viewFront;
+    } else {
+      let frame = null;
+      const s = this.mode === 'drawing' ? null : this.selection;
+      if (s?.kind === 'plane') frame = G.stdFrame(s.id);
+      else if (s?.kind === 'face') frame = this.faceFrame(s.face);
+      else if (s?.kind === 'feature') frame = this.result?.planes?.get(s.id) || this.result?.sketches?.get(s.id)?.frame;
+      d.viewFront = this.viewport.frontFromView(frame);
+    }
+    if (this.mode === 'drawing') { this.drawing.dirty = true; this.updateTitle(); }
+    else if (!this.dirty) { this.dirty = true; this.updateTitle(); }
+    this.viewport.setStandardView('front');
+    const what = this.mode === 'drawing' ? 'assembly' : 'part';
+    this.status(reset ? `Front is the standard Front of the ${what} again` : `This is now the ${what}'s Front: Back, Left, Right, Top, Bottom and Isometric follow it (saved with the ${what})`);
+  }
+  // The View menu's entries for it
+  frontViewItems() {
+    const d = this.frontDoc();
+    return [
+      { label: 'Set as Front', icon: 'views', action: () => this.setFrontView(), title: 'This view (or the plane or flat face selected, looked at straight) becomes Front' },
+      ...(d?.viewFront ? [{ label: 'Reset Front', icon: 'views', action: () => this.setFrontView(true) }] : []),
+    ];
+  }
+
   normalToSelection() {
     if (this.mode === 'sketch') return this.sketcher.normalTo();
     const s = this.selection;

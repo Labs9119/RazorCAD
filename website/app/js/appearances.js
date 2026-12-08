@@ -379,6 +379,23 @@ export function faceFinder(mesh) {
   };
 }
 
+// The colour most of a body is shown in (its triangles idx[from, to), weighed by area; C: a colour per vertex, in
+// the working colour space): what its cut face in a section view is filled with (GitHub issue 34). null: none.
+export function mainColor(idx, from, to, V, C) {
+  const area = new Map();
+  for (let t = from; t + 2 < to; t += 3) {
+    const a = idx[t] * 3, b = idx[t + 1] * 3, c = idx[t + 2] * 3;
+    const ux = V[b] - V[a], uy = V[b + 1] - V[a + 1], uz = V[b + 2] - V[a + 2], vx = V[c] - V[a], vy = V[c + 1] - V[a + 1], vz = V[c + 2] - V[a + 2];
+    const A = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+    const key = `${Math.round(C[a] * 1023)},${Math.round(C[a + 1] * 1023)},${Math.round(C[a + 2] * 1023)}`;
+    const e = area.get(key);
+    if (e) e.A += A; else area.set(key, { A, r: C[a], g: C[a + 1], b: C[a + 2] });
+  }
+  let best = null;
+  for (const e of area.values()) if (!best || e.A > best.A) best = e;
+  return best ? new THREE.Color().setRGB(best.r, best.g, best.b) : null;
+}
+
 // A part's mesh with its appearances' colours on its faces (face looks { c, t }), as an assembly shows the part
 export function meshWithAppearances(mesh, appearances) {
   const list = (appearances || []).filter((x) => !x.suppressed);

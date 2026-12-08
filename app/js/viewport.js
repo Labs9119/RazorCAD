@@ -5,9 +5,9 @@ import { makeSpots, placeSpot, handleGroup } from './lights.js';
 import { CadControls } from './cadcontrols.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import * as G from './geometry.js';
-import { hatchStyle } from './drawingformats.js';
+import { hatchStyle, hatchKind } from './drawingformats.js';
 import { wireColor } from './theme.js';
-import { boxMapped, tileTexture } from './appearances.js';
+import { boxMapped, tileTexture, mainColor } from './appearances.js';
 import * as W from './wcs.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -968,10 +968,30 @@ export class Viewport {
     if (this._secArrow) this._secArrow.mat.color.setHex(on ? 0xf59e0b : 0x2b7de9);
   }
 
+  // A body's cap colours: [base (the colour most of the body is shown in), ink (the hatching: dark on a light colour,
+  // light on a dark one)]
+  _capInk(col) {
+    const base = col.clone(), lum = 0.2126 * col.r + 0.7152 * col.g + 0.0722 * col.b;
+    const ink = lum > 0.1 ? col.clone().multiplyScalar(0.22) : col.clone().lerp(new THREE.Color(0xffffff), 0.6);
+    return [base, ink];
+  }
+  // A part's body as shown now: the colour most of it is in (appearances included), else its own
+  _bodyShownColor(b, bi) {
+    const C = this._savedColors || this.bodyGeo?.getAttribute('color')?.array, idx = this.mesh?.triangles;
+    const own = new THREE.Color((Array.isArray(this.bodyColors) ? this.bodyColors[bi] : this.bodyColors) ?? this.bodyColor ?? 0x8ea6c8);
+    if (!C || !idx) return own;
+    return mainColor(idx, b ? b.triStart : 0, b ? b.triStart + b.triCount : idx.length, this.mesh.vertices, C) ?? own;
+  }
+  // (face colours changed: the caps take them)
+  _recolorCaps() {
+    for (const { u, b, bi } of this._capLooks || []) { const [base, ink] = this._capInk(this._bodyShownColor(b, bi)); u.uBase.value.copy(base); u.uInk.value.copy(ink); }
+  }
+
   // Solid caps on the cut face using the stencil buffer: back faces increment,
   // front faces decrement; where the count is non-zero we're inside the solid.
-  // One cap per body (component), in its colour with section lines: the angle alternates and the
-  // spacing varies from body to body (hatchStyle), so the parts read apart.
+  // One cap per body (each body of each component), filled with the colour it is shown in (its appearance), with
+  // section lines over it: their pattern from its material (hatchKind), their angle alternating and spacing varying
+  // from body to body (hatchStyle), so the parts read apart. (GitHub issue 34)
   _updateSectionCaps() {
     if (this.capGroup) {
       this.scene.remove(this.capGroup);
@@ -999,7 +1019,8 @@ export class Viewport {
       : this.bodies.length
         ? this.bodies.map((b, bi) => ({ b, bi })).filter(({ b, bi }) => !this.hiddenBodies?.has(bi) && b.kind !== 'surface' && b.triCount)
         : [{ b: null, bi: 0 }];
-    const N = list.length * planes.length, col = new THREE.Color();
+    const N = list.length * planes.length;
+    this._capLooks = [];
     const geos = new Map(); // (each body's own triangles, once for all the planes)
     let k = 0;
     planes.forEach((plane, pi) => {
@@ -1054,16 +1075,15 @@ export class Viewport {
         }
         const hs = hatchStyle(bi);
         const a = ((hs.angle + 90 * pi) * Math.PI) / 180;
-        col.set(src ? src.color : (Array.isArray(this.bodyColors) ? this.bodyColors[bi] : this.bodyColors) ?? this.bodyColor ?? 0x8ea6c8);
-        const base = col.clone().lerp(new THREE.Color(0x8ea6c8), 0.25).multiplyScalar(0.92);
-        const ink = col.clone().multiplyScalar(0.28);
+        const [base, ink] = this._capInk(src ? new THREE.Color(src.color) : this._bodyShownColor(b, bi));
+        const kind = hatchKind(src ? src.mat : this.capMaterials?.[b ? bi : 0]);
         const cap = new THREE.Mesh(
           new THREE.PlaneGeometry(size, size),
           new THREE.ShaderMaterial({
             side: THREE.DoubleSide,
             uniforms: {
               uBase: { value: base }, uInk: { value: ink }, uO: { value: center.clone() }, uU: { value: u.clone() }, uV: { value: v.clone() },
-              uDir: { value: new THREE.Vector2(-Math.sin(a), Math.cos(a)) }, uGap: { value: gap0 * hs.mult },
+              uDir: { value: new THREE.Vector2(-Math.sin(a), Math.cos(a)) }, uGap: { value: gap0 * hs.mult }, uPat: { value: kind },
             },
             // (clipped by the other planes, turned round: shown only where they cut away too)
             clipping: true, clippingPlanes: others,
@@ -1075,14 +1095,23 @@ export class Viewport {
                 gl_Position = projectionMatrix * mvPosition;
                 #include <clipping_planes_vertex>
               }`,
-            fragmentShader: `uniform vec3 uBase, uInk, uO, uU, uV; uniform vec2 uDir; uniform float uGap; varying vec3 vW;
+            // (uPat: the material's pattern, hatchKind: 0 single lines, 1 pairs, 2 every other dashed, 3 crossed at twice
+            // the spacing, 4 crossed, 5 long dashes)
+            fragmentShader: `uniform vec3 uBase, uInk, uO, uU, uV; uniform vec2 uDir; uniform float uGap; uniform int uPat; varying vec3 vW;
               #include <clipping_planes_pars_fragment>
+              float ln(float s, float w) { return 1.0 - smoothstep(0.55, 1.35, abs(fract(s + 0.5) - 0.5) / w); }
               void main() {
                 #include <clipping_planes_fragment>
                 vec3 d = vW - uO;
-                float s = dot(vec2(dot(d, uU), dot(d, uV)), uDir) / uGap;
+                vec2 q = vec2(dot(d, uU), dot(d, uV));
+                float s = dot(q, uDir) / uGap, t = dot(q, vec2(-uDir.y, uDir.x)) / uGap;
                 float w = max(fwidth(s), 1e-6);
-                float line = 1.0 - smoothstep(0.55, 1.35, abs(fract(s + 0.5) - 0.5) / w);
+                float line = ln(s, w);
+                if (uPat == 1) line = max(line, ln(s - 0.2, w));
+                else if (uPat == 2) { float odd = mod(floor(s + 0.5), 2.0); line *= mix(1.0, step(0.45, fract(t * 0.6)), odd); }
+                else if (uPat == 3) line = max(line, ln(t * 0.5, w * 0.5));
+                else if (uPat == 4) line = max(line, ln(t, w));
+                else if (uPat == 5) line *= step(0.3, fract(t * 0.35 + 0.5 * mod(floor(s + 0.5), 2.0)));
                 line *= 1.0 - smoothstep(0.2, 0.45, w); // (too dense when far away: the lines fade out)
                 gl_FragColor = vec4(mix(uBase, uInk, line), 1.0);
                 #include <colorspace_fragment>
@@ -1094,6 +1123,8 @@ export class Viewport {
         );
         cap.position.copy(center);
         cap.lookAt(center.clone().add(n));
+        cap.userData.hatch = kind;
+        if (!src) this._capLooks.push({ u: cap.material.uniforms, b, bi });
         // (each body's stencil passes, then its cap, before the next body's (and the next plane's))
         back.renderOrder = front.renderOrder = 6 + (k * 2) / (2 * N + 1);
         cap.renderOrder = 6 + (k * 2 + 1) / (2 * N + 1);
@@ -1634,6 +1665,7 @@ export class Viewport {
     }
     col.needsUpdate = true;
     if (this.analysis && this.analysis.kind !== 'zebra') this.applyAnalysis();
+    if (this.capGroup) this._recolorCaps();
   }
 
   ensurePickIndex() {
@@ -1706,9 +1738,17 @@ export class Viewport {
     this.anim = anim;
   }
 
+  // The standard views turned to the part's or assembly's own Front (frontOf(): { d: toward the viewer, u: up on the
+  // screen } in scene axes, or null: Front as built in). GitHub issue 33.
   setStandardView(name, animate = true) {
-    const [d, u] = VIEWS[name];
-    const quat = viewQuat(new THREE.Vector3(...d), new THREE.Vector3(...u));
+    let [d, u] = VIEWS[name].map((a) => new THREE.Vector3(...a));
+    const F = this.frontOf?.();
+    if (F?.d && F?.u) {
+      const D = new THREE.Vector3(...F.d).normalize(), U = new THREE.Vector3(...F.u).normalize(), Rt = U.clone().cross(D).normalize();
+      const turn = (v) => Rt.clone().multiplyScalar(v.x).addScaledVector(U, v.y).addScaledVector(D, v.z);
+      d = turn(d); u = turn(u);
+    }
+    const quat = viewQuat(d, u);
     if (animate) this.animateTo({ quat });
     else this.animateTo({ quat, dur: 0 });
   }
@@ -1755,6 +1795,26 @@ export class Viewport {
 
   // Look straight at a plane. Asked again while already looking at it, it turns to the other side
   // unless `exact` (a sketch's own view: always from the side of frame.n).
+  // A Front from the view as it is now (or is going to), or from looking straight at a plane or flat face (the side of
+  // it seen now; up as near the screen's up as the plane allows): { d, u } in scene axes, each snapped onto an axis
+  // when within 3° of it.
+  frontFromView(frame = null) {
+    const q = this.anim?.endQuat ?? this.camera.quaternion;
+    let back = new THREE.Vector3(0, 0, 1).applyQuaternion(q), up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+    const snap = (v) => { const a = [v.x, v.y, v.z].map(Math.abs), i = a.indexOf(Math.max(...a)); if (a[i] > Math.cos((3 * Math.PI) / 180)) { const w = new THREE.Vector3(); w.setComponent(i, Math.sign(v.getComponent(i))); return w; } return v.clone().normalize(); };
+    if (frame) {
+      const n = new THREE.Vector3(...(frame.n.toArray ? frame.n.toArray() : frame.n)).normalize();
+      back = back.dot(n) >= 0 ? n : n.negate();
+    }
+    back = snap(back);
+    up = up.addScaledVector(back, -up.dot(back));
+    if (up.lengthSq() < 1e-8) up = Math.abs(back.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, -1);
+    up = snap(up.addScaledVector(back, -up.dot(back)).normalize());
+    up.addScaledVector(back, -up.dot(back)).normalize();
+    const r = (v) => v.toArray().map((x) => Math.round(x * 1e9) / 1e9 + 0);
+    return { d: r(back), u: r(up) };
+  }
+
   normalTo(frame, animate = true, exact = false) {
     const back = new THREE.Vector3(0, 0, 1).applyQuaternion(this.anim?.endQuat ?? this.camera.quaternion);
     const flip = !exact && back.dot(frame.n) > 0.9999;
