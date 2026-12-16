@@ -542,6 +542,7 @@ export function extendAt(sk, curveId, x, y) {
     }
   }
   if (!best) return null;
+  partProjected(sk, c);
   E.x = best.q.x; E.y = best.q.y;
   return { point: c[end], curve: best.o.id };
 }
@@ -552,10 +553,11 @@ export function splitAt(sk, curveId, x, y) {
   const q = closestOnCurve(sk, c, x, y);
   const P1 = getPoint(sk, c.p1), P2 = getPoint(sk, c.p2);
   if (Math.hypot(q.x - P1.x, q.y - P1.y) < 1e-6 || Math.hypot(q.x - P2.x, q.y - P2.y) < 1e-6) return null;
+  const link = partProjected(sk, c);
   const m = addPoint(sk, q.x, q.y), old = c.p2;
   c.p2 = m;
-  if (c.type === 'line') { const nl = addLine(sk, m, old, c.construction); addRel(sk, 'collinear', [c.id, nl]); }
-  else { const na = addArc(sk, c.c, m, old, c.construction); addRel(sk, 'equal', [c.id, na]); }
+  if (c.type === 'line') { const nl = addLine(sk, m, old, c.construction); if (link) linkPiece(sk, link, nl); else addRel(sk, 'collinear', [c.id, nl]); }
+  else { const na = addArc(sk, c.c, m, old, c.construction); if (link) linkPiece(sk, link, na); else addRel(sk, 'equal', [c.id, na]); }
   return m;
 }
 
@@ -1481,6 +1483,17 @@ export function toFrame2D(fr, p) {
   const d = sub3(p, fr.o);
   return [dot3(d, fr.u), dot3(d, fr.v)];
 }
+// A reference axis (o, d: 3D) seen in a sketch plane: a line through the point of it nearest the sketch origin, long
+// enough to reach back past the origin (at least 100 either way), or a point when the axis runs through the plane.
+// Worked out the same in the sketcher and the rebuild, so a linked axis keeps its ends.
+export function projectAxis(fr, o, d) {
+  const a = toFrame2D(fr, o), b = toFrame2D(fr, o.map((x, i) => x + d[i]));
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
+  if (L < 1e-7) return [{ type: 'point', p: a }];
+  const ux = dx / L, uy = dy / L, t = -(a[0] * ux + a[1] * uy), c = [a[0] + ux * t, a[1] + uy * t];
+  const half = Math.max(100, 1.2 * Math.hypot(c[0], c[1]));
+  return [{ type: 'line', a: [c[0] - ux * half, c[1] - uy * half], b: [c[0] + ux * half, c[1] + uy * half] }];
+}
 export function fromFrame2D(fr, x, y) {
   return [0, 1, 2].map((i) => fr.o[i] + fr.u[i] * x + fr.v[i] * y);
 }
@@ -1695,6 +1708,15 @@ export function updateProjected(sk, k, prims) {
   const target = k.refs[0];
   const c = getCurve(sk, target);
   if (!c) { if (g.type === 'point') { k.pts = { [target]: g.p }; return true; } return false; }
+  // (a trimmed, split or extended one lies along its source. Sketches saved before that was kept: a projected circle
+  // trimmed into an arc, or a line or arc whose cut end is not one of the ends it was projected with)
+  if (k.part || (c.type === 'arc' && g.type === 'circle') || ((c.type === 'line' || c.type === 'arc') && c.type === g.type && k.pts && !(c.p1 in k.pts && c.p2 in k.pts))) {
+    if (c.type === 'line' && g.type === 'line') { k.pts = {}; k.line = [g.a, g.b]; delete k.r; }
+    else if (c.type === 'arc' && (g.type === 'circle' || g.type === 'arc')) { k.pts = { [c.c]: g.c }; k.r = g.type === 'circle' ? g.r : Math.hypot(g.a[0] - g.c[0], g.a[1] - g.c[1]); delete k.line; }
+    else return false;
+    k.part = true;
+    return true;
+  }
   if (c.type === 'spline' && g.type === 'spline') {
     if (c.pts.length !== g.pts.length || !!c.ctrl !== !!g.ctrl || !!c.closed !== !!g.closed) return false;
     if ((c.handles?.length || 0) !== (g.handles?.length || 0)) return false;
@@ -1706,6 +1728,29 @@ export function updateProjected(sk, k, prims) {
   else if (c.type === 'arc' && g.type === 'arc') k.pts = { [c.c]: g.c, [c.p1]: g.a, [c.p2]: g.b };
   else return false;
   return true;
+}
+
+// A projected line or arc about to be trimmed, split or extended stays linked to its source along it: a line on its
+// source's line, an arc on its source's circle (its centre and radius), its ends wherever they are cut to (the
+// relation's `part`). Returns that relation, or null for a curve that is not projected. (Before, a projected circle
+// trimmed into an arc lost its link at the next rebuild, and a trimmed line or arc was pulled back to its source's ends.)
+export function partProjected(sk, c) {
+  const k = sk.constraints.find((x) => x.type === 'projected' && x.src && x.refs[0] === c.id);
+  if (!k || k.part) return k || null;
+  const at = (id) => k.pts?.[id] || (getPoint(sk, id) ? [getPoint(sk, id).x, getPoint(sk, id).y] : null);
+  if (c.type === 'line') { k.line = [at(c.p1), at(c.p2)]; k.pts = {}; delete k.r; }
+  else if (c.type === 'circle' || c.type === 'arc') {
+    const C = at(c.c), A = c.type === 'arc' ? at(c.p1) : null;
+    k.r = c.type === 'circle' ? (k.r ?? c.r) : Math.hypot(A[0] - C[0], A[1] - C[1]);
+    k.pts = { [c.c]: C };
+  } else return null;
+  k.part = true;
+  return k;
+}
+// The same link for a new piece cut from a projected curve (k: the piece it was cut from).
+function linkPiece(sk, k, id) {
+  const c = getCurve(sk, id);
+  addRel(sk, 'projected', [id], { src: { ...k.src }, part: true, ...(k.ref ? { ref: true } : {}), ...(k.line ? { line: k.line.map((p) => [...p]), pts: {} } : { pts: { [c.c]: [...k.pts[c.c]] }, r: k.r }) });
 }
 
 // Projected edges can share an endpoint until a source edit (e.g. a fillet) separates them.
@@ -1944,6 +1989,7 @@ export function trimAt(sk, curveId, x, y) {
   if (c.type === 'spline') { if (splineCrossed(sk, c)) return false; deleteItems(sk, [curveId]); return true; }
   const s = trimSpan(sk, c, x, y);
   if (s.all) { deleteItems(sk, [curveId]); return true; }
+  const link = partProjected(sk, c);
 
   if (c.type === 'circle' || c.type === 'ellipse') {
     const p1 = pointForCut(sk, s.hi), p2 = pointForCut(sk, s.lo);
@@ -1967,11 +2013,14 @@ export function trimAt(sk, curveId, x, y) {
     replaceEnd('p2', pLo);
     if (c.type === 'line') {
       const nl = addLine(sk, pHi, oldP2, c.construction);
-      for (const k of sk.constraints.filter((k) => (k.type === 'horizontal' || k.type === 'vertical') && k.refs.length === 1 && k.refs[0] === c.id)) addRel(sk, k.type, [nl]);
-      if (!sk.constraints.some((k) => (k.type === 'horizontal' || k.type === 'vertical') && k.refs[0] === c.id)) addRel(sk, 'collinear', [c.id, nl]);
+      if (link) linkPiece(sk, link, nl);
+      else {
+        for (const k of sk.constraints.filter((k) => (k.type === 'horizontal' || k.type === 'vertical') && k.refs.length === 1 && k.refs[0] === c.id)) addRel(sk, k.type, [nl]);
+        if (!sk.constraints.some((k) => (k.type === 'horizontal' || k.type === 'vertical') && k.refs[0] === c.id)) addRel(sk, 'collinear', [c.id, nl]);
+      }
     } else {
       if (c.type === 'earc') { const ne = addEllipse(sk, c.c, c.a, c.r2, c.construction); Object.assign(getCurve(sk, ne), { type: 'earc', p1: pHi, p2: oldP2 }); }
-      else { const na = addArc(sk, c.c, pHi, oldP2, c.construction); addRel(sk, 'equal', [c.id, na]); }
+      else { const na = addArc(sk, c.c, pHi, oldP2, c.construction); if (link) linkPiece(sk, link, na); else addRel(sk, 'equal', [c.id, na]); }
     }
     sk.constraints = sk.constraints.filter((k) => !(k.type === 'midpoint' && k.refs[1] === c.id));
   } else if (s.hi) {
@@ -3059,7 +3108,7 @@ export function rotateSketchAxes(sk, dir) {
     if (k.type === 'horizontal') k.type = 'vertical';
     else if (k.type === 'vertical') k.type = 'horizontal';
     else if (k.type === 'fix') [k.x, k.y] = T(k.x, k.y);
-    else if (k.type === 'projected' && k.pts) for (const id of Object.keys(k.pts)) k.pts[id] = T(k.pts[id][0], k.pts[id][1]);
+    else if (k.type === 'projected' && k.pts) { for (const id of Object.keys(k.pts)) k.pts[id] = T(k.pts[id][0], k.pts[id][1]); if (k.line) k.line = k.line.map((p) => T(p[0], p[1])); }
     else if (k.type === 'dim') {
       if (Array.isArray(k.labelOffset)) k.labelOffset = T(...k.labelOffset);
       if (k.kind === 'hdist') { k.kind = 'vdist'; if (dir > 0) k.s = -(k.s || 1); }

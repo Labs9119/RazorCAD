@@ -3480,6 +3480,53 @@ export function addEtch(sheet, polylines, id) {
   return { sheet: { ...sheet, marks }, count };
 }
 
+// Tab: a sketch's closed region (region: in the sketch's frame, z = 0) drawn on a flat face of the sheet, added to it
+// in that face's plane, the sheet's thickness, in the flat pattern too. It must touch the flat face it is drawn on.
+// Where it runs across the line of a bend that has been cut away there, it is flat sheet, not bend: each bend keeps the
+// zone it has, so it still folds only what it folded (a tab right beside a bend needs a relief between them: the
+// material either side of the bend may not stay joined). Returns { sheet, area }, or null when the sketch is not on a
+// flat face of this sheet.
+export function addTab(sheet, region, frame) {
+  if (sheet.lofted || sheet.flat) return null;
+  const { panels } = fold(sheet);
+  const W = frameM(sheet.frame), F = frameM(frame), t = sheet.t, tol = Math.max(1e-4, t * 1e-3);
+  let hit = null;
+  for (const P of panels) {
+    const T = mulM(invM(mulM(W, P.M)), F);
+    const z = [[0, 0, 0], [1000, 0, 0], [0, 1000, 0]].map((q) => apM(T, q)[2]);
+    if (Math.abs(z[1] - z[0]) > tol || Math.abs(z[2] - z[0]) > tol) continue;
+    if (!(Math.abs(z[0]) < tol || Math.abs(z[0] - t) < tol)) continue;
+    const flat = upFaces(placed(applyM(region, T), transM([0, 0, -z[0]])));
+    const dq = new R.DistanceQuery(flat);
+    let d = Infinity;
+    try { d = dq.distanceTo(P.face); } finally { dq.delete?.(); }
+    if (d <= 1e-6) { hit = { P, flat }; break; }
+    free(flat);
+  }
+  if (!hit) return null;
+  const { P, flat } = hit;
+  const area = areaOf(flat);
+  // (the tab may not lie over another part of the pattern, folded elsewhere: that part cut away first)
+  const others = bop('cut', sheet.region, P.face);
+  const over = others && bop('common', others, flat);
+  const overA = over ? areaOf(over) : 0;
+  free(over, ...(others && others !== sheet.region ? [others] : []));
+  if (overA > 1e-6 * Math.max(1, area)) { free(flat); throw new Error('The tab runs over another part of the sheet (a bend or the flat beyond it): cut that part away first, leaving a relief'); }
+  // each bend whose strip the tab crosses keeps the zone it has now
+  const bends = sheet.bends.map((b) => {
+    if (b.zone) return b;
+    const z = stripFace(b), c = bop('common', z, flat), crossed = c && areaOf(c) > 1e-9;
+    free(c);
+    if (!crossed) { free(z); return b; }
+    const zone = bop('common', sheet.region, z);
+    free(z);
+    return { ...b, zone };
+  });
+  const out = bop('fuse', sheet.region, flat);
+  if (out !== flat) free(flat);
+  return { sheet: { ...sheet, region: out, bends }, area };
+}
+
 const bendShift = (position, ba) => (position === 'start' ? 0 : position === 'end' ? -ba : -ba / 2);
 
 // A bend zone across the panel of `hit` (a line found by lineOnSheet), `shift` across the line from it

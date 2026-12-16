@@ -17,6 +17,7 @@ export const MATERIALS = [
   { id: 'abs', name: 'ABS Plastic', density: 1.04, color: 0xe8e4da },
   { id: 'pla', name: 'PLA Plastic', density: 1.24, color: 0x6fa3d8 },
   { id: 'nylon', name: 'Nylon 6/6', density: 1.14, color: 0xf0eee6 },
+  { id: 'ptfe', name: 'PTFE', density: 2.2, color: 0xf4f3ee },
   { id: 'pine', name: 'Pine (radiata)', density: 0.5, color: 0xd9b27c },
   { id: 'oak', name: 'Oak', density: 0.75, color: 0xb48a5a },
   { id: 'plywood', name: 'Plywood', density: 0.6, color: 0xdcc49c },
@@ -194,6 +195,7 @@ export const TYPE_INFO = {
   smExtrude: { base: 'SM-Extrude', icon: 'smExtrude' },
   smSketchBend: { base: 'Sketched-Bend', icon: 'smSketchBend' },
   smEtch: { base: 'Etch', icon: 'smEtch' },
+  smTab: { base: 'Tab', icon: 'smTab' },
   smJog: { base: 'Jog', icon: 'smJog' },
   smCrossBreak: { base: 'Cross-Break', icon: 'smCrossBreak' },
   smBreakCorner: { base: 'Break-Corner', icon: 'smBreakCorner' },
@@ -212,12 +214,12 @@ export const TYPE_INFO = {
   smFold: { base: 'Bend', icon: 'smFold' },
   smConvert: { base: 'Convert-to-Sheet-Metal', icon: 'smConvert' },
 };
-export const SHEET_TYPES = new Set(['smReliefPatch', 'smMidSurface', 'smBreakCorner', 'smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange', 'smEtch']);
+export const SHEET_TYPES = new Set(['smReliefPatch', 'smMidSurface', 'smBreakCorner', 'smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange', 'smEtch', 'smTab']);
 
 // Features that need a sketch (the first unused one is offered by default).
 // features a pattern or mirror can copy (anything that changes the bodies at a place)
 export const PATTERN_SKIP = new Set(['structMember', 'weldTrim', 'weldBead', 'sketch', 'plane', 'axis', 'point', 'helix', 'sketch3d', 'projCurve', 'compCurve', 'lpattern', 'cpattern', 'mirror', 'spattern', 'tablePattern', 'curvePattern', 'fillPattern', 'combine', 'deleteBody', 'deleteSurface', 'moveBody', 'scale', 'import', 'knit', 'surfSolid', 'meshRepair', 'smConvert', 'smUnfold', 'smFold', 'split']);
-export const SKETCH_FEATURES = new Set(['extrude', 'revolve', 'surfExtrude', 'surfRevolve', 'surfPlanar', 'helix', 'wrap', 'smBase', 'smExtrude', 'smSketchBend', 'smJog', 'smEtch', 'rib']);
+export const SKETCH_FEATURES = new Set(['extrude', 'revolve', 'surfExtrude', 'surfRevolve', 'surfPlanar', 'helix', 'wrap', 'smBase', 'smExtrude', 'smSketchBend', 'smJog', 'smEtch', 'smTab', 'rib']);
 
 // Sketches a feature uses (they are hidden and shown under it in the tree once used).
 export function sketchesUsedBy(f) {
@@ -289,7 +291,10 @@ export function createFeature(doc, type, props = {}) {
     // pick: what a click on the model picks, 'faces' | 'bodies')
     lpattern: { feature: null, features: [], faces: [], bodies: [], pick: 'faces', dir1: 'x', rev1: false, spacing1: 'spacing', dist1: 20, count1: 3, sym1: false, dir2: 'none', rev2: false, spacing2: 'spacing', dist2: 20, count2: 2, sym2: false, seedOnly2: false, skip: '' },
     cpattern: { feature: null, features: [], faces: [], bodies: [], pick: 'faces', axis: 'y', angle: 360, count: 6, equal: true, sym: false, rings: 1, ringStep: 10, skip: '' },
-    mirror: { feature: null, features: [], bodies: [], plane: 'right' },
+    // what: 'bodies' | 'features' | 'sketches' | 'refs' (set when made; none in older parts: its features and bodies);
+    // merge: bodies' copies joined to them; sketches / refs: what a Mirror of those copies, each made a sketch, plane,
+    // axis or point of its own after it (parent: the mirror, mirrorOf: { mirror, src })
+    mirror: { feature: null, features: [], bodies: [], sketches: [], refs: [], merge: false, plane: 'right' },
     // Sketch driven: a copy at each point of `sketch` (the point nearest the feature is the feature)
     spattern: { feature: null, features: [], faces: [], bodies: [], pick: 'faces', sketch: null },
     // Curve driven: count copies along `path`, spacing 'equal' | 'distance'; align 'translate' | 'tangent'
@@ -472,6 +477,8 @@ export function createFeature(doc, type, props = {}) {
     // the bend zone 'center' (centred on the line) | 'start' (starts at it) | 'end' (ends at it)
     smSketchBend: { sketch: null, angle: 90, useDefaultRadius: true, radius: 2, position: 'center', flip: false, swapFixed: false },
     smEtch: { sketch: null },
+    // material added to a sheet in the plane of a flat face: the sketch's outline, drawn on that face, touching it
+    smTab: { sketch: null },
     // two opposite bends from one line, stepping the sheet over by height (heightRef: 'face' | 'overall' | 'inside')
     smJog: { sketch: null, height: 10, heightRef: 'face', angle: 90, useDefaultRadius: true, radius: 2, position: 'start', flip: false, swapFixed: false },
     // an X of shallow folds across each picked flat face (marks for the flat pattern / DXF); flip: pressed down
@@ -564,6 +571,8 @@ export function referencesOf(doc, f) {
   for (const ref of [...(f.profiles||[]),...(f.guides||[])]) if(ref?.kind==='modelEdgeChain')for(const edge of ref.edges||[]){addBody(edge.body);addId(edge.feature);}
   if (f.type === 'surfFill') for (const id of [...(f.throughCurves || []), ...(f.throughPoints || [])]) addId(id);
   for (const id of expandFeatureRefs(doc, f.features)) addId(id);
+  if (f.type === 'mirror') for (const id of [...(f.sketches || []), ...(f.refs || [])]) addId(id);
+  addId(f.mirrorOf?.src);
   if (f.type !== 'sketch' && typeof f.plane === 'string') addId(f.plane);
   if (f.plane?.ref) addId(f.plane.ref);
   if (['split','splitLine'].includes(f.type)) { addId(f.tool); addBody(f.tool); addBody(f.toolFace?.body); addId(f.direction); for (const r of f.faces || []) addBody(r.body); }
@@ -575,7 +584,7 @@ export function referencesOf(doc, f) {
   for (const b of [...(f.bodies || []), ...(f.scope || []), f.main, f.body]) addBody(b);
   for (const m of f.mates || []) { addId(m.a?.id); addId(m.b?.id); }
   // projected (converted) sketch geometry
-  for (const k of f.constraints || []) if (k.type === 'projected' && k.src?.fid) addId(k.src.fid);
+  for (const k of f.constraints || []) if (k.type === 'projected' && (k.src?.fid || k.src?.id)) addId(k.src.fid || k.src.id); // (sketch entities; reference axes and points)
   out.delete(f.id);
   return out;
 }

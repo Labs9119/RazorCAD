@@ -1579,6 +1579,7 @@ export class AssemblyEditor {
   // a plane or origin clicked in the tree: into the mate being made, else selected (Ctrl adds); right-click (no
   // event): selected only when no mate is being made
   treePick(r, e) {
+    if (this.app.pm?.kind === 'section') { const from = this.sectionPlaneOf(r); if (from) { Object.assign(this.app.activeSection(), from, { offset: 0 }); this.app.applySection(); this.app.ui.renderPM(); } else this.app.toast('Click a plane or a face to cut from it'); return; }
     if (this.pm) { if (e) this.pmPick(r); return; }
     this.pickRef(r, !!(e && (e.ctrlKey || e.metaKey)));
   }
@@ -1639,12 +1640,20 @@ export class AssemblyEditor {
   toggleSection() { if (this.vp.section && !this.app.pm) this.app.reopenSection(); else this.app.startSection(); }
 
   // The section plane of a component's flat face (a mate reference: r, or the one selected): { plane: 'custom', custom }
-  sectionPlaneOf(r = this.sel) {
-    if (r?.kind !== 'plane' || !r.comp) return null;
-    const w = this.worldRef(r);
-    if (!w?.n) return null;
-    const v = (x) => new THREE.Vector3(...x);
-    return { plane: 'custom', custom: { o: v(w.p), n: v(w.n).normalize(), name: `${this.comp(r.comp)?.name || 'Component'}: ${r.cplane ? r.what : 'face'}` } };
+  // (also: an assembly plane; a cylinder or cone, or a round edge, through its axis; any other face, through the point
+  // clicked (at), facing the view)
+  sectionPlaneOf(r = this.sel, at = null) {
+    if (!r) return null;
+    if (r.kind === 'plane' && G.STD_PLANES[r.plane] && !this.comp(r.comp)) return { plane: r.plane, custom: null };
+    const v = (x) => new THREE.Vector3(...x), who = this.comp(r.comp)?.name || 'Component';
+    if (r.kind === 'plane' && r.comp) {
+      const w = this.worldRef(r);
+      if (!w?.n) return null;
+      return { plane: 'custom', custom: { o: v(w.p), n: v(w.n).normalize(), name: `${who}: ${r.cplane ? r.what : 'face'}` } };
+    }
+    if (r.kind === 'axis' && r.comp && !r.len) { const w = this.worldRef(r); return w?.d ? this.app.sectionFacing(w.p, w.d, `${who}: axis of the ${String(r.what || 'face').toLowerCase()}`) : null; }
+    if (at && r.comp && (r.kind === 'face' || r.kind === 'point' || r.kind === 'axis')) return this.app.sectionFacing(at, null, `${who}: face`);
+    return null;
   }
 
   worldRef(r) {
@@ -1708,8 +1717,8 @@ export class AssemblyEditor {
     // (the Section View panel open: a click on a component's flat face cuts from it; the arrow is dragged by the app)
     if (this.app.pm?.kind === 'section') {
       if (kind === 'click') {
-        const r = this.entityAt(e, true), from = r && this.sectionPlaneOf(r);
-        if (from) { Object.assign(this.app.activeSection(), from, { offset: 0 }); this.app.applySection(); this.app.ui.renderPM(); } else if (r) this.app.toast('Click a flat face to cut from it');
+        const r = this.entityAt(e), from = r && this.sectionPlaneOf(r, this.compAt(e)?.hit?.point?.toArray());
+        if (from) { Object.assign(this.app.activeSection(), from, { offset: 0 }); this.app.applySection(); this.app.ui.renderPM(); } else if (r) this.app.toast('Click a face or a plane to cut from it');
         return;
       }
       if (kind === 'hover') { const on = this.vp.sectionArrowAt(e); this.vp.setSectionArrowHover(on); this.vp.canvas.style.cursor = on ? 'grab' : 'default'; return; }

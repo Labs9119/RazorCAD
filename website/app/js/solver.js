@@ -335,12 +335,17 @@ export function makeSystem(sk, ev) {
           let rIdx = -1;
           const c = curves.get(R[0]);
           if (c?.type === 'circle' && k.r != null) { rIdx = idx.get('r:' + c.id); deps.push(rIdx); }
+          // (a trimmed, split or extended one: along its source, an arc at its radius, a line on its line)
+          const along = [];
+          if (k.part && c?.type === 'arc' && k.r != null) { const C = pt(c.c), A = pt(c.p1); deps.push(...C.deps, ...A.deps); along.push((Xa) => dist(C.get(Xa), A.get(Xa)) - k.r); }
+          if (k.part && c?.type === 'line' && k.line) for (const P of [pt(c.p1), pt(c.p2)]) { deps.push(...P.deps); along.push((Xa) => lineDist(P.get(Xa), k.line[0], k.line[1])); }
           const sizes = [...Object.entries(k.radii || {}).map(([id, v]) => [idx.get('r:' + id), v]), ...Object.entries(k.minors || {}).map(([id, v]) => [idx.get('b:' + id), v])].filter(([i]) => i !== undefined);
           deps.push(...sizes.map(([i]) => i));
           push((Xa) => {
             const out = [];
             for (const [get, t] of getters) { const q = get(Xa); out.push(q[0] - t[0], q[1] - t[1]); }
             if (rIdx >= 0) out.push(Xa[rIdx] - k.r);
+            for (const f of along) out.push(f(Xa));
             for (const [i, v] of sizes) out.push(Xa[i] - v);
             return out;
           }, deps, k);

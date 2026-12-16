@@ -459,6 +459,98 @@ const UI = {
     return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: `chain from a view corner, square, moves with the view; rectangle, circle, arc; restyled; turned view ${(rr.x1 - rr.x0).toFixed(1)} wide (box ${boxW.toFixed(1)})` };
   },
 
+  // drawing: a detail view shows hidden lines (its Display options, starting as its parent's), and dimension text
+  // centred between the extension lines from the left pane (the Dimension tool's option and a clicked dimension's)
+  async 'drawing-detail-hidden-centre-dims'() {
+    const a = window.app, D = await import('/js/drawing.js'), S = await import('/js/sketchmodel.js');
+    if (a.mode === 'drawing') { await a.newDocument?.(); closeModals(); }
+    const doc = M.newDoc(); doc.name = 'Plate';
+    const s = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+    const P4 = [[0, 0], [60, 0], [60, 40], [0, 40]].map((q) => S.addPoint(s, ...q)); P4.forEach((id, i) => S.addLine(s, id, P4[(i + 1) % 4]));
+    const h = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+    S.addCircle(h, S.addPoint(h, 30, 20), 4);
+    doc.features.push(s, M.createFeature(doc, 'extrude', { sketch: s.id, depth: 8 }), h, M.createFeature(doc, 'extrude', { sketch: h.id, op: 'cut', end: 'through' }));
+    await a.setDoc(doc); await until(() => !a.kernel.pending && a.result?.bodies?.length, 60000, 100);
+    const keep = a.ui.newDrawingSetup;
+    a.ui.newDrawingSetup = async (o) => ({ template: BUILTIN_TEMPLATES.find((t) => t.id === 'builtin:A3L'), name: o?.name || 'Plate', props: {}, sheet: null, autoDim: false });
+    try { await a.newDrawing(true); } finally { a.ui.newDrawingSetup = keep; }
+    const ed = a.drawing;
+    if (!ed) return { ok: false, detail: 'no drawing' };
+    await until(() => ed.doc.views.length && ed.doc.views.every((v) => (ed.geos.get(v.id)?.edges?.length || 0) > 0), 60000, 250);
+    const bad = [];
+    // (a view the hole is hidden in: one with hidden edges)
+    const par = ed.doc.views.find((v) => ed.geos.get(v.id).edges.some((e) => e.k === 'h'));
+    if (!par) return { ok: false, detail: 'no view with hidden edges' };
+    par.style = 'hlv';
+    const X = D.viewXform(ed.doc, par);
+    // the Detail View tool: the view, the circle's centre and radius, where it goes
+    ed.startTool('detail');
+    const box = D.viewRect(ed.doc, par, ed.geos), mid = [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2];
+    ed.toolClick(mid, {}); ed.toolClick(mid, {}); ed.toolClick([mid[0] + 40 * X.s, mid[1]], {}); ed.toolClick([20, 20], {});
+    const det = ed.doc.views.find((v) => v.type === 'detail');
+    if (!det) return { ok: false, detail: 'no detail view' };
+    if (det.style !== 'hlv') bad.push(`the detail view starts as ${det.style}, its parent hlv`);
+    const dashed = (st) => { det.style = st; const pr = D.sheetPrims(ed.doc, ed.sheet, { geos: ed.geos, selected: new Set(), hover: null, errors: new Map() }); return pr.filter((p) => p.t === 'clip').flatMap((p) => p.prims).filter((p) => p.dash && p.dash.length <= 2).length; };
+    const nH = dashed('hlv'), nR = dashed('hlr');
+    if (!(nH > 0) || nR !== 0) bad.push(`detail dashed lines: ${nH} with hidden lines visible, ${nR} removed`);
+    ed.cancelTool?.(false);
+    ed.tool = { kind: 'viewprops', view: det.id }; ed.renderPM();
+    const sel = [...document.querySelectorAll('#pm select')].find((x) => [...x.options].some((o) => o.value === 'hlv'));
+    if (!sel) bad.push('no hidden-line style in the detail view\'s pane');
+    else { sel.value = 'hlv'; sel.onchange(); if (det.style !== 'hlv') bad.push('the pane did not set the style'); }
+    ed.cancelTool?.(false); ed.tool = null;
+    // centred dimensions: the Dimension tool's option
+    const front = ed.doc.views.find((v) => v.type === 'model') || par, XF = D.viewXform(ed.doc, front);
+    const prefKeep = a.ui.prefs.dimCentre;
+    ed.startTool('dim');
+    const cb = document.querySelector('#pm [data-dim-centre] input');
+    if (!cb) bad.push('no Centre option in the Dimension tool\'s pane');
+    else { cb.checked = true; cb.onchange({ target: cb }); }
+    const g = ed.geos.get(front.id).box, y0 = g.min[1];
+    const p1 = [g.min[0], y0], p2 = [g.max[0], y0], Ptext = add2s(XF.toSheet(p1), [3, 15]);
+    function add2s(p, q) { return [p[0] + q[0], p[1] + q[1]]; }
+    const dim = ed.dimFromPicks([{ kind: 'point', view: front.id, p: p1 }, { kind: 'point', view: front.id, p: p2 }], Ptext);
+    if (!dim?.centre) bad.push('a new dimension is not centred with the option on');
+    ed.cancelTool(false);
+    dim.id = D.newId(ed.doc, 'a'); ed.doc.anns.push(dim); ed.changed();
+    const textAt = () => D.annPrims(ed.doc, dim, {}).find((p) => p.t === 'text').p;
+    const midS = XF.toSheet([(p1[0] + p2[0]) / 2, y0]);
+    if (Math.abs(textAt()[0] - midS[0]) > 1e-6) bad.push(`centred text at x ${textAt()[0]}, midway ${midS[0]}`);
+    // dragged along: still centred
+    D.setAnnPos(ed.doc, dim, add2s(D.annPos(ed.doc, dim), [12, 0]));
+    if (Math.abs(textAt()[0] - midS[0]) > 1e-6) bad.push('dragged centred text left the middle');
+    // a clicked dimension: its own pane, the option off keeps the text where it is
+    ed.selected = new Set([dim.id]); ed.renderPM();
+    const cb2 = document.querySelector('#pm [data-dim-centre] input');
+    if (!cb2 || !cb2.checked) bad.push('the clicked dimension\'s pane has no ticked Centre option');
+    else {
+      cb2.checked = false; cb2.onchange({ target: cb2 });
+      if (dim.centre || Math.abs(textAt()[0] - midS[0]) > 1e-6) bad.push(`Centre off: centre ${dim.centre}, text at ${textAt()[0]}`);
+      D.setAnnPos(ed.doc, dim, add2s(D.annPos(ed.doc, dim), [12, 0]));
+      if (Math.abs(textAt()[0] - midS[0] - 12) > 1e-6) bad.push('uncentred text did not follow the drag');
+    }
+    // an angle dimension (two lines meeting at the view's lower-left corner, placed in each quarter round it): its text
+    // along the arc, turned to the arc's tangent, outside the arc and not crossing it
+    const c0 = [g.min[0], g.min[1]];
+    for (const [sx, sy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+      const l1 = { kind: 'line', view: front.id, a: c0, b: [c0[0], c0[1] + 30] }, l2 = { kind: 'line', view: front.id, a: c0, b: [c0[0] + 30, c0[1]] };
+      const Pa = XF.toSheet([c0[0] + sx * 12, c0[1] + sy * 12]);
+      const ang = ed.dimFromPicks([l1, l2], Pa);
+      const pr = ang && D.annPrims(ed.doc, { ...ang, id: 'x' }, {}), tx = pr?.find((q) => q.t === 'text'), arc = pr?.find((q) => q.t === 'poly');
+      if (!tx || !arc) { bad.push(`angle dimension ${sx},${sy}: not drawn`); continue; }
+      const O = XF.toSheet(c0), R = Math.hypot(arc.pts[0][0] - O[0], arc.pts[0][1] - O[1]);
+      const m = arc.pts[24], e = [(m[0] - O[0]) / R, (m[1] - O[1]) / R], tg = [-e[1], e[0]];
+      const rad = (tx.rot || 0) * Math.PI / 180, dir = [Math.cos(rad), -Math.sin(rad)], up = [-Math.sin(rad), -Math.cos(rad)];
+      const centre = [tx.p[0] + up[0] * (tx.base === 'top' ? -tx.h / 2 : tx.h / 2), tx.p[1] + up[1] * (tx.base === 'top' ? -tx.h / 2 : tx.h / 2)];
+      const along = Math.abs(dir[0] * tg[0] + dir[1] * tg[1]);
+      const inner = Math.hypot(centre[0] - O[0], centre[1] - O[1]) - tx.h / 2;
+      if (along < 1 - 1e-9 || inner < R + 0.5 || (tx.rot || 0) <= -90 || (tx.rot || 0) > 90.01) bad.push(`angle ${sx},${sy}: text at ${(tx.rot || 0).toFixed(1)}° (along the arc ${along.toFixed(3)}), its near side ${inner.toFixed(2)} from the corner, the arc ${R.toFixed(2)}`);
+    }
+    if (prefKeep) a.ui.prefs.dimCentre = prefKeep; else delete a.ui.prefs.dimCentre;
+    ed.selected.clear(); ed.renderPM();
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: `detail view: ${nH} hidden lines shown, none when removed, starts as its parent; dimension text centred by the tool's option and a clicked dimension's; angle text along its arc, outside it, in all four quarters` };
+  },
+
   // thickness analysis (a 5 mm plate: 5 on its faces, its length across its ends) and the undercut check (a hole
   // across the pull direction, 60 long, is undercut, the rest is not: its share of the area)
   async 'thickness-and-undercut-analysis'() {
@@ -3118,6 +3210,45 @@ const UI = {
     return { ok: source.visible === false && target.constraints.some(k => k.src?.fid === source.id && !k.src.intersection), detail: 'Hidden source selection, linked circle-plane points, repeat click, radius update, independent projection and saved visibility' };
   },
 
+  // a reference axis in a sketch: shown while sketching, picked in the view or the tree as a linked construction
+  // line, a line made collinear with it, and the line following the axis when it moves
+  async 'sketch-relation-to-reference-axis'() {
+    const a = window.app, S = await import('/js/sketchmodel.js'), doc = M.newDoc();
+    const plane = M.createFeature(doc, 'plane', { refs: [{ kind: 'plane', id: 'top' }], offset: 30 });
+    const axis = M.createFeature(doc, 'axis', { axisType: 'twoPlanes', planeA: 'front', planeB: plane.id });
+    const sk = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+    const p1 = S.addPoint(sk, 10, 5), p2 = S.addPoint(sk, 50, 8), ln = S.addLine(sk, p1, p2);
+    doc.features.push(plane, axis, sk); await a.setDoc(doc); closeModals();
+    await until(() => !a.kernel.pending && a.result?.axes?.has(axis.id), 30000, 100);
+    if (a.result.errors.size) return { ok: false, detail: 'rebuild: ' + [...a.result.errors.values()].join('; ') };
+    await a.enterSketch(sk, false); await wait(300);
+    const s = a.sketcher, vp = a.viewport, bad = [];
+    vp.setStandardView('front', false); vp.camera.updateMatrixWorld(true);
+    // in the view: the axis drawn through the turning point, picked there
+    const ax = a.result.axes.get(axis.id), pv = vp.rotationPivot();
+    const on = ax.o.clone().addScaledVector(ax.d, pv.clone().sub(ax.o).dot(ax.d) + 5);
+    const v = viewEvents(), sc = v.toScreen(on);
+    const ext = s.externalHit({ clientX: sc[0], clientY: sc[1] });
+    if (ext?.kind !== 'extAxis' || ext.id !== axis.id) bad.push(`the view pick found ${JSON.stringify(ext?.kind)}`);
+    // in the tree: a linked line along the axis, selected
+    s.sel = new Set([ln]);
+    a.treePickFeature(axis.id);
+    const k = sk.constraints.find((x) => x.type === 'projected' && x.src?.kind === 'axis' && x.src.id === axis.id);
+    if (!k) return { ok: false, detail: bad.concat('no linked reference from the tree click').join('; ') };
+    if (!s.sel.has(k.refs[0]) || !s.sel.has(ln)) bad.push('the axis reference was not added to the selection');
+    s.addRelation('collinear');
+    const y = () => [p1, p2].map((id) => +S.getPoint(sk, id).y.toFixed(6));
+    if (y().some((q) => Math.abs(q - 30) > 1e-6)) bad.push(`collinear with the axis: y ${y()}`);
+    // clicking it again uses the same reference
+    a.treePickFeature(axis.id);
+    if (sk.constraints.filter((x) => x.type === 'projected' && x.src?.kind === 'axis').length !== 1) bad.push('a second click made a second reference');
+    s.sel.clear(); a.exitSketch(true); await a.rebuild();
+    plane.offset = 45; plane.rev = M.newRev(); await a.rebuild();
+    const got = a.result.sketches.get(sk.id).sketch.points.filter((q) => q.id === p1 || q.id === p2).map((q) => +q.y.toFixed(6));
+    if (a.result.errors.size || got.some((q) => Math.abs(q - 45) > 1e-6)) bad.push(`after moving the axis: y ${got} ${[...a.result.errors.values()].join('; ')}`);
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'axis shown and picked in the view and the tree; a line collinear with it follows it from y 30 to 45' };
+  },
+
   async 'sketch-intersection-spline'() {
     // a fit spline on Front crossing the Top plane: linked points at its crossings, checked against a dense sampling of
     // the spline (60,000 steps), on the plane, and following an edit of the spline
@@ -3226,6 +3357,56 @@ const UI = {
     await a.rebuild(); await a.enterSketch(target, false);
     const curve = S.getCurve(target, projection.refs[0]);
     return { ok: !a.result.errors.size && !!curve && Math.abs(S.getPoint(target, curve.c).x - 5) < 1e-6, detail: 'Small arc selected instead of nearby vertices; persistent projection survives exit, source translation and reopening' };
+  },
+
+  // Projected geometry trimmed, split or extended stays linked along its source: a projected circle trimmed into an
+  // arc, a projected line split in two and a projected arc extended all rebuild without "projected reference could
+  // not be found", and follow the source when it changes (the arc to the new radius, the line pieces to the new line);
+  // a sketch saved before (a circle trimmed into an arc, its relation not marked) rebuilds and follows too
+  async 'sketch-project-trimmed'() {
+    const a = window.app, S = await import('/js/sketchmodel.js');
+    const fr = { o: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], n: [0, 0, 1] };
+    const doc = M.newDoc(), source = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+    const circ = S.addCircle(source, S.addPoint(source, 0, 0), 80);
+    const lineId = S.addLine(source, S.addPoint(source, -100, 120), S.addPoint(source, 100, 120));
+    const arcId = S.addArc(source, S.addPoint(source, 0, -200), S.addPoint(source, 50, -200), S.addPoint(source, 0, -150));
+    const target = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+    const project = (cid) => S.addProjected(target, S.projectCurve(fr, S.curve3D(source, S.getCurve(source, cid), fr)), { kind: 'sketch', fid: source.id, cid })[0];
+    const tc = project(circ), tl = project(lineId), ta = project(arcId);
+    // a construction line across the circle's middle to trim it against, and one for the arc to be extended to
+    S.addLine(target, S.addPoint(target, -150, 0), S.addPoint(target, 150, 0), true);
+    S.addLine(target, S.addPoint(target, -30, -250), S.addPoint(target, -30, -100), true);
+    if (!S.trimAt(target, tc, 0, -80)) return { ok: false, detail: 'The projected circle could not be trimmed' };
+    if (!S.splitAt(target, tl, 0, 120)) return { ok: false, detail: 'The projected line could not be split' };
+    if (!S.extendAt(target, ta, 0, -150)) return { ok: false, detail: 'The projected arc could not be extended' };
+    // the same trim as a sketch saved before: a second copy whose relation is not marked
+    const old = JSON.parse(JSON.stringify(target));
+    for (const k of old.constraints) if (k.type === 'projected' && S.getCurve(old, k.refs[0])?.type === 'arc' && k.src.cid === circ) { delete k.part; }
+    old.id = 'f' + (doc.nextId++); doc.features.push(source, target, old); await a.setDoc(doc); closeModals(); await a.rebuild();
+    const errs = () => [...a.result.errors].map(([id, e]) => `${id}: ${e.message || e}`).join('; ');
+    if (a.result.errors.size) return { ok: false, detail: `Rebuild after trimming: ${errs()}` };
+    const arcs = (sk) => sk.constraints.filter((k) => k.type === 'projected').map((k) => S.getCurve(sk, k.refs[0]));
+    const rad = (sk, c) => { const C = S.getPoint(sk, c.c), P = S.getPoint(sk, c.p1); return Math.hypot(P.x - C.x, P.y - C.y); };
+    if (arcs(target).length !== 4 || arcs(target).some((c) => !c)) return { ok: false, detail: `Expected 4 linked curves (arc, two line pieces, extended arc), got ${arcs(target).length}` };
+    // the source changed: circle Ø180, line 10 higher, the arc 20 bigger
+    S.getCurve(source, circ).r = 90;
+    for (const p of source.points) if (Math.abs(p.y - 120) < 1e-9) p.y = 130;
+    S.getPoint(source, S.getCurve(source, arcId).p1).x = 70; S.getPoint(source, S.getCurve(source, arcId).p2).y = -130;
+    source.rev = M.newRev(); await a.rebuild();
+    if (a.result.errors.size) return { ok: false, detail: `Rebuild after the source changed: ${errs()}` };
+    const t2 = M.findFeature(a.doc, target.id), o2 = M.findFeature(a.doc, old.id), bad = [];
+    for (const sk of [t2, o2]) {
+      const k = sk.constraints.find((x) => x.type === 'projected' && x.src.cid === circ), c = S.getCurve(sk, k.refs[0]);
+      if (c.type !== 'arc' || Math.abs(rad(sk, c) - 90) > 1e-6 || !k.part) bad.push(`${sk === t2 ? '' : 'old '}trimmed circle r ${rad(sk, c)}`);
+    }
+    for (const k of t2.constraints.filter((x) => x.type === 'projected' && x.src.cid === lineId)) {
+      const c = S.getCurve(t2, k.refs[0]);
+      if ([c.p1, c.p2].some((id) => Math.abs(S.getPoint(t2, id).y - 130) > 1e-6)) bad.push('line piece off the moved line');
+    }
+    const ka = t2.constraints.find((x) => x.type === 'projected' && x.src.cid === arcId), ea = S.getCurve(t2, ka.refs[0]);
+    if (Math.abs(rad(t2, ea) - 70) > 1e-6) bad.push(`extended arc r ${rad(t2, ea)}`);
+    if (t2.constraints.filter((x) => x.type === 'projected' && x.src.cid === lineId).length !== 2) bad.push('the split line has no second linked piece');
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: 'Trimmed circle, split line and extended arc stay linked and follow the source; an older trimmed circle rebuilds' };
   },
 
   async 'sketch-project-spline'() {
@@ -5868,6 +6049,55 @@ ENDSEC;END-ISO-10303-21;`;
       && JSON.stringify(names) === JSON.stringify(['Block<1>', 'Block<2>', 'Pair<1>', 'Plate<1>']) && at('Block<2>') === '150,0,0' && at('Pair<1>') === '0,50,0';
     return ok ? { ok: true, detail: `${s.parts.length} parts, ${s.occurrences.length} placed, sub-assembly kept; names ${names.join(', ')}` }
       : { ok: false, detail: `stats ${JSON.stringify({ parts: r.parts, comps: r.components })}, read: parts ${s.parts?.length}, occ ${s.occurrences?.length}, top ${JSON.stringify(top?.children?.map((c) => [c.name, c.kind, c.pos]))}, warnings ${JSON.stringify(s.warnings)}` };
+  },
+
+  // Tab: a plate bent up along a line, the bend and flange cut away over one stretch of it; a tab sketched on the plate's
+  // face, out across the bend's line over that stretch (a relief left beside the rest of the bend), is added flat in the
+  // plate's plane: exactly its area x the thickness more, the part still folds (bend lines in the flat pattern); a tab
+  // over the bend itself is refused
+  async 'sheet-metal-tab'() {
+    const k = window.app.kernel;
+    const d = M.newDoc();
+    const rect = (sk, x0, y0, x1, y1) => {
+      const pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+      Object.assign(sk, { points: pts.map(([x, y], i) => ({ id: 'p' + (i + 1), x, y })), curves: pts.map((_, i) => ({ id: 'c' + (i + 1), type: 'line', p1: 'p' + (i + 1), p2: 'p' + ((i + 1) % 4 + 1), construction: false })), constraints: [] });
+      return sk;
+    };
+    const s = rect(M.createFeature(d, 'sketch', { plane: { ref: 'top' } }), -50, -30, 50, 30);
+    d.features.push(s, M.createFeature(d, 'smBase', { sketch: s.id, thickness: 2, radius: 2, kFactor: 0.44 }));
+    let r = await k.rebuild(d, null, null);
+    const m0 = await k.request('measure', { refs: [{ kind: 'body', id: r.body.bodies[0].id }] });
+    const up = (m0.items?.[0] || m0).centroid?.[1] > 0;
+    // the plate's face (the side the base flange grew to), a bend line across it at x 30
+    const pl = M.createFeature(d, 'plane', { refs: [{ kind: 'plane', id: 'top' }], offset: up ? 2 : 0 });
+    const bs = M.createFeature(d, 'sketch', { plane: { ref: pl.id } });
+    Object.assign(bs, { points: [{ id: 'a', x: 30, y: -30 }, { id: 'b', x: 30, y: 30 }], curves: [{ id: 'l', type: 'line', p1: 'a', p2: 'b', construction: false }], constraints: [] });
+    const bend = M.createFeature(d, 'smSketchBend', { sketch: bs.id, angle: 90 });
+    // the bend and the flange cut away for y 10..30 (from x 26, clear of the bend's zone)
+    const cs = rect(M.createFeature(d, 'sketch', { plane: { ref: 'top' } }), 26, 10, 80, 40);
+    const cut = M.createFeature(d, 'extrude', { sketch: cs.id, op: 'cut', end: 'through2' });
+    d.features.push(pl, bs, bend, cs, cut);
+    r = await k.rebuild(d, null, null);
+    if (r.errors?.length) return { ok: false, detail: `Plate, bend and cut: ${JSON.stringify(r.errors)}` };
+    const vol = async (x) => { const m = await k.request('measure', { refs: [{ kind: 'body', id: x.body.bodies[0].id }] }); return (m.items?.[0] || m).volume; };
+    const v0 = await vol(r);
+    // the tab: x 26..50, y 15..30 on the plate's face (5 of relief, y 10..15, beside the rest of the bend)
+    const ts = rect(M.createFeature(d, 'sketch', { plane: { ref: pl.id } }), 26, 15, 50, 30);
+    const tab = M.createFeature(d, 'smTab', { sketch: ts.id });
+    d.features.push(ts, tab);
+    r = await k.rebuild(d, null, null);
+    if (r.errors?.length) return { ok: false, detail: `Tab: ${JSON.stringify(r.errors)}` };
+    const v1 = await vol(r), want = 24 * 15 * 2;
+    const [fv] = await k.request('drawingViews', { doc: JSON.stringify(d), views: [{ id: 'f', flat: true, body: null, dir: [0, 0, 1], up: [0, 1, 0] }] });
+    const bendLines = (fv.edges || []).filter((e) => e.k === 'bu' || e.k === 'bd').length;
+    if (Math.abs(v1 - v0 - want) > 1e-3 || !bendLines || r.body.bodies.length !== 1) return { ok: false, detail: `volume ${v0} → ${v1} (want +${want}), bend lines ${bendLines}, bodies ${r.body.bodies.length}` };
+    // a tab over the bend that is still there: refused
+    Object.assign(ts, rect({}, 26, -5, 50, 5));
+    ts.rev = M.newRev();
+    r = await k.rebuild(d, null, null);
+    const refused = (r.errors || []).some((e) => /runs over another part of the sheet/.test(JSON.stringify(e)));
+    return refused ? { ok: true, detail: `Tab added flat across the cut-away bend's line: +${+(v1 - v0).toFixed(3)} mm³, the part still folds (${bendLines} bend lines); a tab over the bend refused` }
+      : { ok: false, detail: `A tab over the bend was not refused: ${JSON.stringify(r.errors)}` };
   },
 
   // etch lines: a line and a circle sketched on the top face of a sheet metal plate are marked in its flat
@@ -10890,6 +11120,132 @@ const h = await rc.sketch('top', (s) => { s.circle(-20, 0, 4); s.circle(20, 0, 4
     const show = (l) => l.map((c) => `#${c.hex.toString(16).padStart(6, '0')}/${c.hatch}`).join(' ');
     return ok ? { ok: true, detail: `assembly: ${show(inAsm)}; part: ${show(inPart)}, made pine: ${show(partMat)}` }
       : { ok: false, detail: `assembly ${show(inAsm)} (want #cc2222/1 #d5dbe2/3); part ${show(inPart)} (want #cc2222/1); pine ${show(partMat)} (want #cc2222/5)` };
+  },
+
+  // Mirror: what it copies (bodies, features, sketches, reference geometry) and the plane it is about, clicked. A plate
+  // with two top corners filleted, mirrored about Top: as features (Extrude, Fillet, picked in either order) the copy's
+  // corners are rounded and the original's other corners are not (a mirrored fillet used to round them); a mirror of
+  // only the fillet, whose edges are not there, fails instead of rounding them. As bodies, a fillet added above the
+  // mirror later comes to the copy too; with Merge one body. A mirrored sketch lies on the other side and extrudes the
+  // mirrored way; a mirrored plane is the mirror image. Section View: a cylinder cuts through its axis, a plane
+  // clicked in the tree cuts from it, and there is no list to choose a plane from.
+  async 'mirror-bodies-features-sketches-refs'() {
+    const a = window.app, fails = [];
+    const settle = async () => { await wait(50); for (let i = 0; i < 400 && a.kernel.pending; i++) await wait(50); await wait(50); };
+    const plate = (y0) => {
+      const doc = M.newDoc(), sk = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+      const P = [[-100, y0], [100, y0], [100, 80], [-100, 80]];
+      Object.assign(sk, { points: P.map(([x, y], i) => ({ id: 'p' + i, x, y })), curves: P.map((_, i) => ({ id: 'c' + i, type: 'line', p1: 'p' + i, p2: 'p' + ((i + 1) % 4), construction: false })), constraints: [] });
+      const ex = M.createFeature(doc, 'extrude', { sketch: sk.id, depth: 5 });
+      doc.features.push(sk, ex);
+      const fl = M.createFeature(doc, 'fillet', { radius: 10, edges: [{ p: [-100, 80, 2.5] }, { p: [100, 80, 2.5] }] });
+      doc.features.push(fl);
+      return { doc, sk, ex, fl };
+    };
+    const faces = () => a.result.bodies.filter((b) => b.kind === 'solid').map((b) => b.faceCount).sort();
+    const meshBox = () => { const V = a.viewport.mesh.vertices, min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]; for (let i = 0; i < V.length; i++) { min[i % 3] = Math.min(min[i % 3], V[i]); max[i % 3] = Math.max(max[i % 3], V[i]); } return { min, max }; };
+    const run = async (doc) => { await a.setDoc(doc); await a.rebuild(); await settle(); };
+    // features, the fillet picked first: tree order still
+    let t = plate(5);
+    t.doc.features.push(M.createFeature(t.doc, 'mirror', { what: 'features', feature: t.fl.id, features: [t.ex.id], plane: 'top' }));
+    await run(t.doc);
+    if (a.result.errors.length || faces().join() !== '8,8') fails.push(`features: ${faces()} faces (want 8,8) ${a.result.errors.map((e) => e[1])}`);
+    // the fillet only: its mirrored edges are not there
+    t = plate(5);
+    const m0 = M.createFeature(t.doc, 'mirror', { what: 'features', feature: t.fl.id, plane: 'top' });
+    t.doc.features.push(m0);
+    await run(t.doc);
+    if (!a.result.errors.get(m0.id) || faces().join() !== '8') fails.push(`fillet only: error ${a.result.errors.get(m0.id)}, faces ${faces()} (want an error, 8)`);
+    // bodies, then a fillet added above the mirror with the rollback bar
+    t = plate(5);
+    const mb = M.createFeature(t.doc, 'mirror', { what: 'bodies', bodies: [t.ex.id], plane: 'top' });
+    t.doc.features.push(mb);
+    await run(t.doc);
+    a.setRollback(mb.id); await settle();
+    M.insertFeature(a.doc, M.createFeature(a.doc, 'fillet', { radius: 6, edges: [{ p: [-100, 5, 2.5] }, { p: [100, 5, 2.5] }] }));
+    a.commit(); await a.rebuild(); await settle();
+    a.setRollback(null); await settle();
+    const names = a.result.bodies.map((b) => b.name);
+    if (a.result.errors.length || faces().join() !== '10,10' || names[1] !== `${names[0]} (2)`) fails.push(`bodies + fillet above: ${faces()} faces (want 10,10), names ${names}`);
+    // bodies merged (overlapping a little at the plane)
+    t = plate(-2);
+    t.doc.features.push(M.createFeature(t.doc, 'mirror', { what: 'bodies', bodies: [t.ex.id], merge: true, plane: 'top' }));
+    await run(t.doc);
+    if (a.result.bodies.length !== 1 || faces().join() !== '10') fails.push(`merged: ${a.result.bodies.length} bodies, ${faces()} faces (want 1 body, 10 faces)`);
+    // started with nothing selected: bodies, the plate ticked, the first click the plane (Top clicked in the tree)
+    t = plate(5);
+    await run(t.doc);
+    a.selection = null; a.startFeature('mirror'); await settle();
+    const f = a.pm.feature, first = `${f.what} ${f.bodies} ${a.pm.mirrorPlanePick}`;
+    a.treePickPlane('top'); await settle();
+    const shown = document.querySelector('#pm [data-mirror-plane]')?.textContent;
+    await a.okPM(); await settle();
+    if (first !== `bodies ${t.ex.id} true` || f.plane !== 'top' || shown !== 'Top Plane' || a.result.bodies.length !== 2) fails.push(`started: ${first}, plane ${f.plane} shown "${shown}", ${a.result.bodies.length} bodies`);
+    // a flat face clicked for the plane: the plate's top edge face (y = 80 between the fillets)
+    a.selection = null; a.startFeature('mirror'); await settle();
+    const g = a.pm.feature, vp = a.viewport;
+    let gi = -1;
+    for (let i = 0; i < vp.mesh.faceGroups.length; i++) { const fi = vp.faceInfo(i); if (fi.planar && fi.normal.y > 0.99 && fi.center.y > 79) gi = i; }
+    if (gi >= 0) {
+      const face = vp.faceInfo(gi);
+      g.bodies = [t.ex.id]; g.planeFace = { p: face.center.toArray(), n: face.normal.toArray() }; a.pm.mirrorPlanePick = false;
+      await a.rebuild(); await settle();
+      // (the plate, 5..80, mirrored about its top face: the copy goes up to 155)
+      if (a.result.errors.get(g.id) || Math.abs(meshBox().max[1] - 155) > 0.01) fails.push(`about a face: ${a.result.errors.get(g.id) || ''} top at ${meshBox().max[1]} (want 155)`);
+    } else fails.push('no top face found to mirror about');
+    a.cancelPM(); await settle();
+    // sketches: a sketch selected, Mirror, Right; the mirrored sketch extruded
+    const doc = M.newDoc(), sk = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+    const P = [[20, 0], [60, 0], [60, 30], [20, 30]];
+    Object.assign(sk, { points: P.map(([x, y], i) => ({ id: 'p' + i, x, y })), curves: P.map((_, i) => ({ id: 'c' + i, type: 'line', p1: 'p' + i, p2: 'p' + ((i + 1) % 4), construction: false })), constraints: [] });
+    const pl = M.createFeature(doc, 'plane', { refs: [{ kind: 'plane', id: 'right' }], offset: 30, referenceDefinition: false });
+    doc.features.push(sk, pl);
+    await run(doc);
+    a.selection = { kind: 'feature', id: sk.id }; a.startFeature('mirror'); await settle();
+    const ms = a.pm.feature;
+    a.treePickPlane('right'); await settle(); await a.okPM(); await settle();
+    const link = a.doc.features.find((x) => x.mirrorOf?.src === sk.id);
+    if (!link || link.parent !== ms.id || ms.what !== 'sketches') fails.push(`sketch: ${ms.what}, link ${link?.name} under ${link?.parent}`);
+    else {
+      const e2 = M.createFeature(a.doc, 'extrude', { sketch: link.id, depth: 4 });
+      M.insertFeature(a.doc, e2); a.commit(); await a.rebuild(); await settle();
+      const { min: mn, max: mx } = meshBox();
+      if (a.result.errors.length || Math.abs(mn[0] + 60) > 0.01 || Math.abs(mx[0] + 20) > 0.01 || Math.abs(mn[2]) > 0.01 || Math.abs(mx[2] - 4) > 0.01) fails.push(`mirrored sketch extruded: ${mn} to ${mx} (want x -60..-20, z 0..4) ${a.result.errors.map((e) => e[1])}`);
+    }
+    // reference geometry: the plane x = 30 mirrored about Right
+    a.selection = null; a.startFeature('mirror'); await settle();
+    const mr = a.pm.feature; mr.what = 'refs';
+    a.treePickPlane('right'); await settle(); a.treePickFeature(pl.id); await settle(); await a.okPM(); await settle();
+    const pLink = a.doc.features.find((x) => x.mirrorOf?.src === pl.id), pf = pLink && a.result.planes.get(pLink.id);
+    if (!pf || Math.abs(pf.o.x + 30) > 1e-6 || Math.abs(pf.n.x + 1) > 1e-6) fails.push(`mirrored plane: ${pf ? `o ${pf.o.toArray()} n ${pf.n.toArray()}` : 'none'}`);
+    // deleting the sketch mirror takes its mirrored sketch with it
+    const ask = window.confirm; window.confirm = () => true; // (its extrusion will show an error: yes)
+    try { a.deleteFeature(ms.id); } finally { window.confirm = ask; }
+    await settle();
+    if (a.doc.features.some((x) => x.mirrorOf?.mirror === ms.id)) fails.push('the mirrored sketch stayed after its mirror was deleted');
+    // Section View: a cylinder through its axis, a plane clicked in the tree, no list of planes
+    const cd = M.newDoc(), cs = M.createFeature(cd, 'sketch', { plane: { ref: 'top' } });
+    Object.assign(cs, { points: [{ id: 'c', x: 30, y: 10 }], curves: [{ id: 'k', type: 'circle', c: 'c', r: 25, construction: false }], constraints: [] });
+    const cpl = M.createFeature(cd, 'plane', { refs: [{ kind: 'plane', id: 'front' }], offset: 7, referenceDefinition: false });
+    cd.features.push(cs, M.createFeature(cd, 'extrude', { sketch: cs.id, depth: 60 }), cpl);
+    await run(cd);
+    let cyl = -1;
+    for (let i = 0; i < vp.mesh.faceGroups.length; i++) if (!vp.faceInfo(i).planar) cyl = i;
+    try {
+      const face = vp.faceInfo(cyl);
+      a.select({ kind: 'face', face, point: face.center.toArray() });
+      a.startSection(); await settle();
+      const c = a.sectionState.custom, o = c?.o, n = c?.n;
+      // (the axis: x 30, z -10, along y; the plane has it in it)
+      if (!c || Math.abs(o.x - 30) > 1e-3 || Math.abs(o.z + 10) > 1e-3 || Math.abs(n.y) > 1e-6) fails.push(`section on the cylinder: o ${o?.toArray()} n ${n?.toArray()}`);
+      a.treePickFeature(cpl.id); await settle();
+      if (Math.abs(a.sectionState.custom?.o.z - 7) > 1e-6 || document.querySelector('#pm [data-sec-from]')?.textContent !== cpl.name) fails.push(`section from the tree: ${a.sectionState.custom?.name}`);
+      if (document.querySelectorAll('#pm .sec-group select').length) fails.push('the section panel still has a list of planes');
+    } finally {
+      if (a.pm?.kind === 'section') a.cancelPM();
+      if (vp.section) a.clearSection();
+    }
+    return fails.length ? { ok: false, detail: fails.join('; ') } : { ok: true, detail: 'features, bodies (with a fillet added above, merged), sketches and planes mirrored; the plane clicked; sections from a cylinder and the tree' };
   },
 
   // turning the view about the cursor: zoomed in off the part's centre, a middle-drag started on the part turns

@@ -170,6 +170,7 @@ export const ICONS = {
   smRip: svg(`<path d="M5 26 L5 8 L15 8 L15 26 Z M17 26 L17 8 L27 8 L27 26 Z" fill="#b9d3ee" stroke="#2f5f99"/><path d="M16 5 L16 29" stroke="#c62828" stroke-width="1.5" stroke-dasharray="2 2"/>`),
   smBreakCorner: svg(`<path d="M4 26 L4 6 L20 6 Q28 6 28 14 L28 26 Z" fill="#b9d3ee" stroke="#2f5f99"/><path d="M20 6 Q28 6 28 14" stroke="#c62828" stroke-width="2" fill="none"/>`),
   smCrossBreak: svg(`<path d="M4 9 L22 5 L28 21 L10 26 Z" fill="#b9d3ee" stroke="#2f5f99"/><path d="M4 9 L28 21 M22 5 L10 26" stroke="#b02fb0" stroke-width="1.4" stroke-dasharray="3 1.5"/>`),
+  smTab: svg(`<path d="M4 6 H28 V18 H4 Z" fill="#b9d3ee" stroke="#2f5f99"/><path d="M10 18 H22 V27 H10 Z" fill="#8fd18f" stroke="#2e7d32"/>`),
   smEtch: svg(`<path d="M4 9 H28 V25 H4 Z" fill="#dfe8f3" stroke="#2f5f99"/><path d="M8 14 H18 M8 18 H15" stroke="#b8860b" stroke-width="1.6"/><path d="M21 13 L25 21 M25 13 L21 21" stroke="#b8860b" stroke-width="1.4"/>`),
   smSketchBend: svg(`<path d="M3 24 L15 18 L15 21 L3 27 Z" fill="#b9d3ee" stroke="#2f5f99"/><path d="M15 18 Q19 16 19 12 L19 4 L22 4 L22 12 Q22 18 15 21 Z" fill="#94b8dc" stroke="#2f5f99"/><path d="M8 29 L26 20" stroke="#c62828" stroke-width="1.4" stroke-dasharray="2.5 1.5"/>`),
   smJog: svg(`<path d="M2 24 L12 24 Q15 24 16 21 L18 13 Q19 10 22 10 L30 10 L30 13 L22 13 Q21 13 20.6 14.5 L18.8 21.8 Q17.5 27 12 27 L2 27 Z" fill="#94b8dc" stroke="#2f5f99"/><path d="M26 14 L26 23 M24 21 L26 23 L28 21" stroke="#c62828" stroke-width="1.3" fill="none"/>`),

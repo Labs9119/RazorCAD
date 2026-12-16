@@ -642,6 +642,21 @@ export function dimValue(dwg, a) {
   }
   return 0;
 }
+// Centre a dimension's text: a linear dimension's text midway between its extension lines (the dimension line
+// stays where it is) and kept there (a.centre) when it is dragged; off: the text stays where it is.
+export function canCentreDim(a) { return a?.type === 'dim' && a.kind === 'linear'; }
+export function setDimCentre(dwg, a, on) {
+  if (!canCentreDim(a)) return;
+  const v = a.view ? findView(dwg, a.view) : null;
+  if (v) {
+    const X = viewXform(dwg, v), p1 = X.toSheet(a.p1), p2 = X.toSheet(a.p2), P = annPos(dwg, a);
+    let d = a.orient === 'h' ? X.ax : a.orient === 'v' ? X.ay : unit2(sub2(p2, p1));
+    if (len2(d) < 1e-9) d = [1, 0];
+    const t1 = dot2(sub2(p1, P), d), t2 = dot2(sub2(p2, P), d);
+    setAnnPos(dwg, a, add2(P, mul2(d, (t1 + t2) / 2)));
+  }
+  if (on) a.centre = true; else delete a.centre;
+}
 export function dimText(dwg, a) {
   if (a.override) return a.override;
   const v = dimValue(dwg, a);
@@ -772,8 +787,9 @@ export function annPrims(dwg, a, ctx) {
       out.push({ t: 'line', a: sub2(f1, mul2(u, AL + 3)), b: add2(f2, mul2(u, AL + 3)), w: LW.thin });
       out.push(arrowHead(f1, u, dwg), arrowHead(f2, mul2(u, -1), dwg));
     }
-    // text: on the dimension line, centred at P's position along it, above the line, readable
-    const t = dot2(sub2(P, f1), u);
+    // text: on the dimension line, centred at P's position along it (centred dimensions: midway between the
+    // extension lines, wherever the text is dragged), above the line, readable
+    const t = a.centre ? span / 2 : dot2(sub2(P, f1), u);
     let mid = add2(f1, mul2(u, t));
     let ang = (Math.atan2(-u[1], u[0]) * 180) / Math.PI; // counter-clockwise on paper
     if (ang > 90.01) ang -= 180; if (ang <= -90) ang += 180;
@@ -846,9 +862,14 @@ export function annPrims(dwg, a, ctx) {
       const far = Math.max(dot2(sub2(A, O), e), dot2(sub2(B, O), e));
       if (far < R - 0.5) out.push({ t: 'line', a: add2(O, mul2(e, far + gap)), b: add2(O, mul2(e, R + over)), w: LW.thin });
     }
-    const mid = best.s0 + best.span / 2;
-    const tp = [O[0] + (R + 1.5) * Math.cos(mid), O[1] + (R + 1.5) * Math.sin(mid)];
-    out.push({ t: 'text', p: tp, text, h: th, anchor: 'middle', base: 'middle' });
+    // text: centred on the arc's middle, along the arc (turned to its tangent there, kept readable), just outside it
+    // so it does not cross the arc
+    const mid = best.s0 + best.span / 2, e = [Math.cos(mid), Math.sin(mid)], tg = [-e[1], e[0]];
+    let ang = (Math.atan2(-tg[1], tg[0]) * 180) / Math.PI; // counter-clockwise on paper
+    if (ang > 90.01) ang -= 180; if (ang <= -90) ang += 180;
+    const rad = (ang * Math.PI) / 180, upv = [-Math.sin(rad), -Math.cos(rad)]; // "above" the text line on paper
+    const tp = add2(O, mul2(e, R + 1));
+    out.push({ t: 'text', p: tp, text, h: th, anchor: 'middle', base: dot2(upv, e) >= 0 ? 'bottom' : 'top', rot: ang });
     return out;
   }
   return out;

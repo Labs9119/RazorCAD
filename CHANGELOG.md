@@ -6,6 +6,78 @@ Detailed status of the change-request documents: `Change requests\Progress.md`.
 
 ---
 
+## 2026-12-16 18:02 — Drawings: angle dimension text along its arc
+
+- **Angle dimensions**: the text was always level and sat across the arc's middle, so the arc ran through it. It now
+  follows the arc: turned to the arc's direction at its middle (kept readable, never upside down) and set just
+  outside the arc, clear of it, as on a drawing done by hand. In the PDF and DXF too.
+
+## 2026-12-16 17:57 — Drawings: centred dimension text, hidden lines in detail views; sketches relate to reference axes
+
+- **Centre dimension text**: a "Centre the text between the extension lines" option in the left pane, while the
+  Dimension tool is on (for the dimensions you place, remembered) and when a dimension is clicked. A centred
+  dimension's text sits midway between its extension lines and stays there when the dimension line is dragged.
+  Clicking a dimension now shows its pane (with a button for its prefix, suffix and tolerance).
+- **Detail views show hidden lines**: a detail view has the Display options other views have (hidden lines removed,
+  visible or wireframe; tangent edges; cosmetic threads), and a new one starts as its parent view is shown.
+- **Sketch relations to reference axes and points**: while sketching, the reference axes and points made before the
+  sketch are shown, and clicking one in the view or the feature tree brings it in as a linked construction line or
+  point, ready to make a line Collinear with the axis, a point Coincident with it, or a dimension to it. It follows
+  the axis when the axis moves. Before, axes were hidden while sketching and could not be picked.
+
+## 2026-12-14 21:09 — Sheet Metal ▸ Tab: add sheet in the plane of a flat face
+
+- **Tab** (Sheet Metal tab): a closed outline sketched on a flat face of a sheet metal part, touching it, is added to
+  the part at its thickness, flat in that face's plane, and is in the flat pattern and DXF. For a leg brought down past
+  where it was cut short, or an ear or lug at an edge.
+- A tab may run across a bend's line where the bend has been cut away: it stays flat and the rest of the bend still
+  folds (a part-length bend). Leave a relief between them, or the part can't be folded. A tab over a bend, or over
+  the flat beyond one, is refused with a message saying to cut that part away first.
+
+## 2026-12-14 20:24 — Projected sketch geometry stays linked when trimmed, split or extended
+
+- **"Projected reference could not be found" after trimming**: a circle brought in with Project Edges and then
+  trimmed into an arc lost its link at the next rebuild, so the sketch showed the error every time. A trimmed or
+  split projected line was pulled back to its source's ends, and an extended one sprang back.
+- Projected lines, arcs and circles now stay linked **along** their source when trimmed, split or extended: a line
+  on its source's line, an arc on its source's circle (same centre and radius), the ends where they were cut. Each
+  piece of a split keeps the link, so they still follow the source when it changes.
+- Sketches saved with the error open without it: a projected circle already trimmed into an arc, or a line or arc
+  already cut short, is linked along its source again.
+
+## 2026-12-16 17:57 — Up To Surface: an error when the profile passes beside a curved end face
+
+- **Up To Surface on a curved face with a profile wider than the face** (GitHub issue 30, follow-up): a boss as wide as
+  the ring it ran up to went on through the ring and out the other side, as the part of it beside the ring had nothing
+  to stop on. That is now an error saying so. Which piece of the extrusion starts at the sketch is also judged from the
+  shape itself, not its box, so parts at an angle to the world's axes are not fooled by it.
+
+## 2026-12-14 20:17 — PTFE in the material list
+
+- **PTFE** (2.20 g/cm³) is now one of the materials for parts and bodies, for seals, wear strips and slide pads. It
+  renders matte, like nylon, and a section through it is hatched as a plastic.
+
+## 2026-12-14 19:43 — Mirror: bodies, features, sketches or reference geometry, about a plane or face you click; Section View from any face or plane you click
+
+- **A mirrored fillet no longer rounds the original**: mirroring an extrusion and its fillet (or a fillet alone) put
+  extra fillets on the original's other corners. A copied fillet, chamfer or other feature that picks edges or faces
+  now finds them only where its copy is: if they are not there it says so, and it never takes an edge of the
+  original that merely looks the same. The features picked are also copied in the tree's order, whatever order they
+  were picked in.
+- **Mirror chooses what it copies**: **Bodies** (the default with nothing selected: the only solid body is ticked),
+  **Features**, **Sketches** or **Reference geometry** (planes, axes, points).
+  - Bodies are copied as they are at the mirror, as new bodies, or with **Merge each copy with its body** joined to
+    them. A fillet or cut added later above the mirror (drag the rollback bar above it) comes across to the copies.
+  - Sketches and reference geometry: each is mirrored as a sketch, plane, axis or point of its own, shown under the
+    mirror in the tree, that later features can use; it follows the one it came from. A mirrored sketch extrudes the
+    mirrored way. Click them in the tree to add them; deleting the mirror deletes them.
+- **Mirror about a plane or face you click**: no list of planes. Click a plane or a flat face, in the view or the
+  tree; a plane or flat face selected before you start is used, otherwise the first click picks it.
+- **Section View from any face or plane you click**, in parts and assemblies, in the view or the tree (the list of
+  planes is gone; Front, Top and Right are buttons). A flat face or plane cuts on its own plane; a cylinder or cone
+  cuts through its axis, facing you; any other curved face through the point clicked, facing you. A face, plane or
+  sketch selected before you start is where it starts.
+
 ## 2026-12-06 21:29 — Section View: each part's cut face in its own colour, hatched by its material
 
 - **Section caps in the part's colour** (GitHub issue 34): in a section view (parts and assemblies) each body's cut face

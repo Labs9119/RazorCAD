@@ -23,7 +23,7 @@ import { loadDxfSettings, saveDxfSettings, selectEnts, buildDXF, dxfFileName } f
 import { nest, nestShapes, nestEnts, placeEnts, outlineLoops } from './nest.js';
 import { ductSpec, ductPatterns, patternEnts } from './ducts.js';
 import { formboard } from './routing.js';
-import { parsePoints, thinPoints, encodePoints, decodePoints } from './points.js';
+import { parsePoints, thinPoints, encodePoints, decodePoints, eigen3 } from './points.js';
 import { CLAUDE_MODELS, RAZORCAD_GUIDE, describePart, parseReply, applyPlan } from './claudespec.js';
 import { DrawingEditor } from './drawingeditor.js';
 import { AssemblyEditor, isAssembly, newAssembly } from './assembly.js';
@@ -826,7 +826,7 @@ class App {
         ...b, index, own, ownMaterial: !!own?.material,
         material: M.materialById(M.bodyMaterialId(this.doc, b.id)),
         // (weldment members are called after their profile)
-        defaultName: b.kname || (b.member ? b.member.label : M.findFeature(this.doc, b.last)?.name || 'Body'), // (kname: the feature's own name for it: Cavity, Elbow 90°…)
+        defaultName: b.kname || (b.member ? b.member.label : (M.findFeature(this.doc, b.last) || M.findFeature(this.doc, String(b.last).replace(/^.*@|\.\d+$/g, '')))?.name || 'Body'), // (a copy a pattern made, 'f3@f4.1': the pattern's name) (kname: the feature's own name for it: Cavity, Elbow 90°…)
       };
     });
     // shape signature of each solid (identical bodies are listed once with a count)
@@ -3390,7 +3390,7 @@ class App {
     if (f.type === 'point' && (f.pointType === 'arcCenter' || f.pointType === 'edgeMid')) return 'edge';
     // (a pattern: faces of the features to copy, or bodies to copy whole)
     if (['lpattern', 'cpattern', 'spattern', 'curvePattern', 'tablePattern'].includes(f.type)) return f.pick === 'bodies' ? 'body' : 'faces';
-    if (f.type === 'mirror') return 'body';
+    if (f.type === 'mirror') return this.pm.mirrorPlanePick || f.what === 'features' ? 'faces' : f.what === 'sketches' || f.what === 'refs' ? null : 'body';
     return null;
   }
 
@@ -3672,8 +3672,10 @@ class App {
     const datumPicking = (f) => ['ref', 'axisLine', 'memberSegs', 'pathSegs'].includes(this.pickMode()) && this.doc.features.indexOf(f) < this.doc.features.indexOf(this.pm.feature);
     const state = (id) => (id === editing || id === sweep?.guide ? 'preview' : id === sel || id === this._hoverFeature || id === sweep?.path || datumRefs.has(id) ? 'selected' : 'normal');
     const axes = [], points = [];
-    for (const f of this.doc.features) {
-      if (f.suppressed || this.mode === 'sketch') continue;
+    // (while sketching: those made before the sketch, to pick for relations and dimensions)
+    const skAt = this.mode === 'sketch' && this.sketcher?.f ? this.doc.features.indexOf(this.sketcher.f) : -1;
+    for (const [i, f] of this.doc.features.entries()) {
+      if (f.suppressed || (this.mode === 'sketch' && !(skAt >= 0 && i < skAt))) continue;
       const st = state(f.id);
       if (f.type === 'axis' && res.axes?.has(f.id) && (this.refShown(f) || st !== 'normal')) axes.push({ id: f.id, name: f.name, ...res.axes.get(f.id), state: st });
       if (f.type === 'point' && res.points?.has(f.id) && (this.refShown(f) || st !== 'normal')) points.push({ id: f.id, name: f.name, p: res.points.get(f.id), state: st });
@@ -4198,6 +4200,14 @@ class App {
     if(f.referenceDefinition&&['plane','point'].includes(f.type)&&f.pointType!=='coords'&&target&&['helix','sketch3d','compCurve','projCurve'].includes(target.type)){this.togglePlaneRef({kind:'curve',id});return true;}
     // two-slot fields (axis from two planes / two points) fill alternately
     const slot = (a, b) => { const k = this.pm.slot === a ? b : a; this.pm.slot = k; return k; };
+    // (a Mirror of sketches or of reference geometry: those clicked in the tree go in its list, or come off it; the
+    // standard planes are the plane it mirrors about)
+    if (f.type === 'mirror' && ((f.what === 'sketches' && kind === 'sketch') || (f.what === 'refs' && !this.pm.mirrorPlanePick && ['plane', 'axis', 'point'].includes(kind) && !G.STD_PLANES[id]))) {
+      const L = f.what === 'sketches' ? (f.sketches ||= []) : (f.refs ||= []);
+      if (L.includes(id)) L.splice(L.indexOf(id), 1); else L.push(id);
+      this.ui.renderPM(); this.preview(true);
+      return true;
+    }
     if ((f.type === 'plane'||f.referenceDefinition&&['axis','point'].includes(f.type)&&f.pointType!=='coords') && (kind === 'plane' || kind === 'point' || kind === 'axis')) {
       this.togglePlaneRef({ kind, id });
       return true;
@@ -4212,7 +4222,7 @@ class App {
     if (kind === 'axis' && f.type==='splitLine' && f.projection==='vector') { f.direction=id; this.preview(true); return true; }
     if (kind === 'axis' && f.type === 'moveBody' && f.mode !== 'mates') { f.rotAxis = id; this.preview(true); return true; }
     if (kind === 'plane') {
-      if (f.type === 'mirror') key = 'plane';
+      if (f.type === 'mirror') { key = 'plane'; f.planeFace = null; this.pm.mirrorPlanePick = false; queueMicrotask(() => this.ui.renderPM()); }
       else if(['extrude','surfExtrude'].includes(f.type)&&f.startFrom==='surface'&&this.pm.extrudeSurfaceSlot==='start'){key='startPlane';f.startFace=null;}
       else if(f.type==='extrude'&&f.side2&&this.pm.extrudeSurfaceSlot==='end2'&&['upToSurface','offsetSurface'].includes(f.end2)){key='toPlane2';f.toFace2=null;}
       else if (['extrude', 'surfExtrude'].includes(f.type) && (f.end === 'upToSurface' || f.end === 'offsetSurface')) { key = 'toPlane'; f.toFace = null; }
@@ -4270,7 +4280,17 @@ class App {
     return fr ? { frame: fr, name: f.name } : null;
   }
 
+  // (the Section View panel open: a plane, sketch or face clicked in the tree or the view is where it cuts from)
+  sectionFrom(sel) {
+    const from = this.sectionPlaneOf(sel);
+    if (!from) { this.toast('Click a plane, a sketch or a face to cut from it'); return; }
+    Object.assign(this.activeSection(), from, { offset: 0 });
+    this.applySection();
+    this.ui.renderPM();
+  }
+
   treePickPlane(key) {
+    if (this.pm?.kind === 'section') return this.sectionFrom({ kind: 'plane', id: key });
     if (this.mode === 'sketch3d') { const p = this.planeFrameFor(key); if (p) this.sketch3d.useFrame(p.frame, p.name); return; }
     if (this.pm?.kind === 'selectPlane') return this.createSketchOn({ ref: key });
     if (this.pmPick('plane', key)) return;
@@ -4281,7 +4301,9 @@ class App {
     const f = M.findFeature(this.doc, id);
     if (!f) return;
     if (this.pm?.kind === 'selectPlane' && f.type === 'plane') return this.createSketchOn({ ref: f.id });
+    if (this.pm?.kind === 'section') return this.sectionFrom({ kind: 'feature', id: f.id });
     if (this.mode === 'sketch3d' && f.type === 'plane') { const p = this.planeFrameFor(f.id); if (p) this.sketch3d.useFrame(p.frame, p.name); return; }
+    if (this.mode === 'sketch' && (f.type === 'axis' || f.type === 'point') && this.sketcher?.pickRefFeature(id)) return; // (a reference to relate and dimension to)
     if (this.pm?.kind === 'feature') {
       if (f.type === 'sketch' && this.pmPick('sketch', id)) return;
       if ((f.type === 'helix' || f.type === 'sketch3d') && this.pmPick('helix', id)) return;
@@ -4471,10 +4493,10 @@ class App {
     if (mode === 'section') {
       // a flat face or a plane: the section moves onto it
       const p = this.pickAt(e);
-      const sel = p?.kind === 'face' ? { kind: 'face', face: this.viewport.faceInfo(p.hit.face) } : p?.kind === 'plane' ? { kind: 'plane', id: p.id } : null;
+      const sel = p?.kind === 'face' ? { kind: 'face', face: this.viewport.faceInfo(p.hit.face), point: p.hit.point.toArray() } : p?.kind === 'plane' ? { kind: 'plane', id: p.id } : null;
       if (!sel) return;
       const from = this.sectionPlaneOf(sel);
-      if (!from) { this.toast('Click a flat face or a plane to cut from it'); return; }
+      if (!from) { this.toast('Click a face or a plane to cut from it'); return; }
       Object.assign(this.activeSection(), from, { offset: 0 });
       this.applySection();
       this.ui.renderPM();
@@ -4594,12 +4616,21 @@ class App {
       const fh = this.faceAt(e);
       if (!fh) {
         // (a pattern: a plane clicked goes to the panel as before, e.g. for a direction)
-        const p = ['lpattern', 'cpattern', 'spattern', 'curvePattern', 'tablePattern'].includes(this.pm.feature?.type) ? this.pickAt(e) : null;
+        const p = ['lpattern', 'cpattern', 'spattern', 'curvePattern', 'tablePattern', 'mirror'].includes(this.pm.feature?.type) ? this.pickAt(e) : null;
         if (p?.kind === 'plane') G.STD_PLANES[p.id] ? this.treePickPlane(p.id) : this.treePickFeature(p.id);
         return;
       }
       const f = this.pm.feature, vp = this.viewport, gi = fh.hit.face;
       const face = vp.faceInfo(gi);
+      // (a Mirror's plane: a flat face clicked is what it mirrors about)
+      if (f.type === 'mirror' && this.pm.mirrorPlanePick) {
+        if (!face?.planar) { this.toast('Click a flat face or a plane to mirror about'); return; }
+        f.planeFace = { p: fh.hit.point.toArray(), n: face.normal.toArray() };
+        this.pm.mirrorPlanePick = false;
+        this.ui.renderPM(); this.updateEdgeHighlights(); this.preview(true);
+        this.status('Mirroring about the face clicked. Now pick what to mirror.');
+        return;
+      }
       if (['fillet', 'chamfer'].includes(f.type) && this.pm.faceEdgesPick) { this.addFaceEdges(fh); return; }
       const key = ['loft', 'surfLoft'].includes(f.type) ? this.pm.loftEndSlot : ['surfFill', 'sweep', 'surfSweep', 'boundarySurf'].includes(f.type) ? 'supportFaces' : f.type === 'shell' && this.pm.shellThickPick ? 'thickFaces' : f.type === 'smConvert' ? 'keepFaces' : 'faces';
       if (!key) return;
@@ -5049,6 +5080,7 @@ class App {
     $('#status-mode').textContent = 'Editing ' + f.name;
     this.updateSketchDisplay();
     this.updatePlanes();
+    this.updateRefGeometry(); // (reference axes and points before the sketch: shown, to relate to)
     this.ui.renderTree();
     this.ui.renderPM();
     this.ui.refreshCommandStates();
@@ -5151,6 +5183,7 @@ class App {
     const f = M.findFeature(this.doc, id);
     if (!f || f.type !== 'sketch') return;
     if (f.published) { this.status(`${f.name} comes from the master part: change it there (right-click Imported from Master to open it)`); return; }
+    if (f.mirrorOf) { const m = M.findFeature(this.doc, f.mirrorOf.mirror), s = M.findFeature(this.doc, f.mirrorOf.src); this.status(`${f.name} is ${s?.name || 'a sketch'} mirrored by ${m?.name || 'a mirror'}: edit ${s?.name || 'that sketch'} and it follows`); return; }
     if (M.isRolledBack(this.doc, f)) { this.toast(`${f.name} is below the rollback bar — drag the bar below it (or right-click ▸ Roll to End) to edit it`, true); return; }
     if (this.mode === 'sketch') { if (this.sketcher.f === f) return; this.exitSketch(true); }
     if (this.pm) this.cancelPM();
@@ -5319,7 +5352,7 @@ class App {
       const withCircle = [...doc.features].reverse().find((x) => x.type === 'sketch' && x.curves?.some((c) => c.type === 'circle'));
       if (withCircle) props.sketch = withCircle.id;
     }
-    if (['lpattern', 'cpattern', 'mirror', 'spattern', 'curvePattern', 'fillPattern', 'tablePattern'].includes(type)) {
+    if (['lpattern', 'cpattern', 'spattern', 'curvePattern', 'fillPattern', 'tablePattern'].includes(type)) {
       const ok = (f) => f && !M.PATTERN_SKIP.has(f.type) && !f.suppressed;
       const src = ok(selF) ? selF : [...doc.features].reverse().find(ok);
       if (!src) { this.toast('Create a feature to pattern first (e.g. an extrude, a cut, a hole or a fillet).', true); return; }
@@ -5327,10 +5360,6 @@ class App {
       if (type === 'spattern') props.sketch = [...doc.features].reverse().find((f) => f.type === 'sketch' && !f.suppressed && f.points?.length)?.id ?? null;
       if (type === 'curvePattern') props.path = [...doc.features].reverse().find((f) => ['sketch', 'sketch3d', 'helix'].includes(f.type) && !f.suppressed && f.id !== src.sketch)?.id ?? null;
       if (type === 'fillPattern' && sel?.kind === 'face' && sel.face.planar) props.face = { p: sel.point || sel.face.center.toArray(), n: sel.face.normal.toArray() };
-    }
-    if (type === 'mirror') {
-      const planeRef = sel?.kind === 'plane' ? sel.id : selF?.type === 'plane' ? selF.id : null;
-      if (planeRef) props.plane = planeRef;
     }
     if (['plane','axis','point'].includes(type)) {
       // start from whatever is selected: a plane, a flat face, an axis or a point
@@ -5366,6 +5395,22 @@ class App {
     const selBody = sel?.kind === 'body' ? this.bodyById(sel.id) : sel?.kind === 'face' ? this.result.bodies?.[sel.body] : null;
     // (the bodies selected, several with Ctrl+click; of one kind)
     const selIds = sel?.kind === 'body' ? this.selectedBodyIds() : selBody ? [selBody.id] : [], selOf = (k) => selIds.filter((id) => this.bodyById(id)?.kind === k);
+    if (type === 'mirror') {
+      // what is mirrored, from what is selected: a feature (its features), a sketch (sketches), bodies; else the bodies
+      // (the only solid body ticked); a plane selected is the plane it mirrors about
+      const planeRef = sel?.kind === 'plane' ? sel.id : selF?.type === 'plane' ? selF.id : null;
+      if (planeRef) props.plane = planeRef;
+      // (a flat face selected: the mirror is about it, and its body is what is mirrored)
+      else if (sel?.kind === 'face' && sel.face.planar) props.planeFace = { p: sel.point || sel.face.center.toArray(), n: sel.face.normal.toArray() };
+      props.feature = null;
+      if (selF?.type === 'sketch' && !selF.suppressed) { props.what = 'sketches'; props.sketches = [selF.id]; }
+      else if (selF && !M.PATTERN_SKIP.has(selF.type) && !selF.suppressed && !selIds.length) { props.what = 'features'; props.feature = selF.id; }
+      else {
+        props.what = 'bodies';
+        const solids = (this.result?.bodies || []).filter((b) => b.kind === 'solid');
+        props.bodies = selIds.length ? [...selIds] : solids.length === 1 ? [solids[0].id] : [];
+      }
+    }
     if(type==='splitLine'&&sel?.kind==='face')props.faces=[{p:sel.point||sel.face.center.toArray(),...(sel.face.planar?{n:sel.face.normal.toArray()}:{}),...(selBody?{body:selBody.id}:{})}];
     if (['smCornerRelief', 'smClosedCorner'].includes(type)) props.body = selBody?.sheet ? selBody.id : sheets.length === 1 ? sheets[0].id : null;
     if (type === 'smTabSlot' && sel?.kind === 'edge') props.edge = { p: sel.p };
@@ -5447,6 +5492,8 @@ class App {
     if (this.units === 'in') this.ui.inchDefaults(f); // (default sizes in round inches)
     M.insertFeature(doc, f);
     this.pm = { kind: 'feature', feature: f, isNew: true, start: JSON.stringify(f), op: op || null };
+    // (a Mirror with no plane or face selected for it: the first click picks the plane it mirrors about)
+    if (type === 'mirror') this.pm.mirrorPlanePick = !(sel?.kind === 'plane' || selF?.type === 'plane' || f.planeFace);
     // (a profile seen straight on, as it was drawn: the view turned so the depth of the extrude or revolve shows)
     const fromSk = preSketch || (selF?.type === 'sketch' ? selF : null), fr = fromSk && this.result.sketches.get(fromSk.id)?.frame;
     if (['extrude', 'revolve', 'smBase', 'smExtrude', 'surfExtrude', 'surfRevolve', 'structMember'].includes(type) && fr && Math.abs(this.viewport.camera.getWorldDirection(new THREE.Vector3()).dot(fr.n)) > 0.98) this.viewport.setStandardView('iso');
@@ -5474,6 +5521,7 @@ class App {
     if (!f) return;
     if (f.type === 'bodiesToParts') { this.b2p.start(); return; }
     if (f.type === 'masterImport' || f.published) { this.status(`${f.name} comes from the master part: change it there (right-click Imported from Master to open it)`); return; }
+    if (f.mirrorOf && M.findFeature(this.doc, f.mirrorOf.mirror)) return this.editFeature(f.mirrorOf.mirror, settled);
     if (this.pm?.kind === 'feature' && this.pm.feature !== f && !settled) { this.settleOpenFeature().then((go) => go && this.editFeature(id, true)); return; }
     if (this.pm?.kind === 'feature' && this.pm.feature === f) return;
     if (f.type === 'sketch') return this.editSketch(id);
@@ -5547,6 +5595,7 @@ class App {
       M.acceptGuessedRefs(pm.feature);
       breadcrumb(`OK feature: ${pm.feature.name} ${JSON.stringify(pm.feature).slice(0, 300)}`);
       if (pm.isNew) this.toolMemory?.remember(pm.feature, pm.op);
+      if (pm.feature.type === 'mirror') this.syncMirrorLinks(pm.feature);
       this.commit();
       this.selection = { kind: 'feature', id: pm.feature.id };
     }
@@ -5554,6 +5603,31 @@ class App {
     const err = pm.kind === 'feature' && this.result.errors.get(pm.feature.id);
     if (err) this.toast(`${pm.feature.name}: ${err}`, true);
     this.status('Ready');
+  }
+
+  // A Mirror of sketches or reference geometry: a sketch, plane, axis or point of its own for each one it mirrors,
+  // straight after it in the tree and shown under it (parent: the mirror; mirrorOf: { mirror, src }: the kernel makes
+  // it the mirror image of src each rebuild); those it no longer mirrors are deleted
+  syncMirrorLinks(m) {
+    const doc = this.doc;
+    const want = m.what === 'sketches' ? m.sketches || [] : m.what === 'refs' ? m.refs || [] : [];
+    const drop = new Set(doc.features.filter((x) => x.mirrorOf?.mirror === m.id && !want.includes(x.mirrorOf.src)).map((x) => x.id));
+    if (drop.size) {
+      if (doc.rollbackAt && drop.has(doc.rollbackAt)) { const i = doc.features.findIndex((x) => x.id === doc.rollbackAt); doc.rollbackAt = doc.features.slice(i).find((x) => !drop.has(x.id))?.id ?? null; }
+      doc.features = doc.features.filter((x) => !drop.has(x.id));
+    }
+    let at = doc.features.indexOf(m);
+    for (const src of want) {
+      const s = M.findFeature(doc, src);
+      if (!s) continue;
+      let x = doc.features.find((y) => y.mirrorOf?.mirror === m.id && y.mirrorOf.src === src);
+      if (!x) {
+        const own = s.type === 'sketch' ? { plane: structuredClone(s.plane), points: structuredClone(s.points || []), curves: structuredClone(s.curves || []), constraints: [], texts: structuredClone(s.texts || []) } : {};
+        x = M.createFeature(doc, s.type, { name: `${s.name} (mirrored)`, parent: m.id, mirrorOf: { mirror: m.id, src }, ...own });
+        doc.features.splice(at + 1, 0, x);
+      }
+      at = Math.max(at, doc.features.indexOf(x));
+    }
   }
 
   // Right-click ▸ Accept Found References: the references found again as the nearest of look-alikes are the right ones
@@ -5665,8 +5739,10 @@ class App {
     const doc = this.doc, f = M.findFeature(doc, id);
     if (!f) return;
     if (f.published) { this.toast(`${f.name} comes from the master part: stop publishing it there`, true); return; }
-    // (only the feature: the sketches and features it was made from stay, shown on their own in the tree again)
-    const toDelete = new Set([f.id]);
+    // (only the feature: the sketches and features it was made from stay, shown on their own in the tree again; a
+    // mirror's own mirrored sketches and references go with it)
+    const toDelete = new Set([f.id, ...doc.features.filter((x) => x.mirrorOf?.mirror === f.id).map((x) => x.id)]);
+    const owner = f.mirrorOf && M.findFeature(doc, f.mirrorOf.mirror);
     const deps = doc.features.filter((x) => !toDelete.has(x.id) && [...toDelete].some((d) => M.dependentsOf(doc, d).includes(x)));
     if (deps.length && !confirm(`Delete ${f.name}?\n\nThese features depend on it and will show errors:\n• ${deps.map((d) => d.name).join('\n• ')}`)) return;
     if (doc.rollbackAt && toDelete.has(doc.rollbackAt)) {
@@ -5674,6 +5750,7 @@ class App {
       doc.rollbackAt = doc.features.slice(i).find((x) => !toDelete.has(x.id))?.id ?? null;
     }
     doc.features = doc.features.filter((x) => !toDelete.has(x.id));
+    for (const k of ['sketches', 'refs']) if (Array.isArray(owner?.[k])) owner[k] = owner[k].filter((id) => id !== f.mirrorOf.src);
     this.selection = null;
     this.commit();
     this.refresh();
@@ -6234,7 +6311,7 @@ class App {
     this.applySection();
     this.ui.renderPM();
     this.ui.refreshCommandStates();
-    this.status('Section View: drag the arrow (or set the offset); click a flat face or a plane to cut from it instead.');
+    this.status('Section View: drag the arrow (or set the offset); click any face or plane, in the view or the tree, to cut from it instead.');
   }
 
   // The Section View panel opened again on the cut as it is (the cut kept after OK)
@@ -6266,7 +6343,61 @@ class App {
       const fr = this.faceFrame(sel.face);
       return { plane: 'custom', custom: { o: fr.o.clone(), n: fr.n.clone().normalize(), name: 'Selected face' } };
     }
+    // (a curved face: through its axis, or through the point clicked)
+    if (sel.kind === 'face' && sel.face) {
+      const ax = this.faceAxis(sel.face.index), at = sel.point ? v(sel.point) : sel.face.center.clone();
+      return this.sectionFacing(ax ? ax.p : at, ax?.d, ax ? 'Axis of the selected face' : 'Selected face');
+    }
     return null;
+  }
+
+  // Section View on something not flat: a plane through o facing the view as near as it can, so the near side is cut
+  // away and the cut is seen face on; with an axis d, a plane with the axis in it (a cylinder or cone cut through its
+  // middle). { plane: 'custom', custom }
+  sectionFacing(o, d, name) {
+    const v = (x) => (x?.isVector3 ? x.clone() : new THREE.Vector3(...x));
+    const view = this.viewport.camera.getWorldDirection(new THREE.Vector3()).negate();
+    let n = view.clone();
+    if (d) {
+      const a = v(d).normalize();
+      n = view.clone().addScaledVector(a, -view.dot(a));
+      if (n.lengthSq() < 1e-8) n = new THREE.Vector3(1, 0, 0).cross(a).lengthSq() > 1e-6 ? new THREE.Vector3(1, 0, 0).cross(a) : new THREE.Vector3(0, 1, 0).cross(a);
+    }
+    return { plane: 'custom', custom: { o: v(o), n: n.normalize(), name } };
+  }
+
+  // The axis of a face of the model in the view that is turned about one (a cylinder, cone or torus: its normals all
+  // square to the axis, and their lines meet it): { p (on the axis), d }, or null
+  faceAxis(gi) {
+    const m = this.viewport.mesh, g = m?.faceGroups?.[gi];
+    if (!g) return null;
+    const gs = this.viewport.faceGroupScale, { vertices: V, normals: N, triangles: T } = m;
+    const ns = [], ps = [], seen = new Set();
+    for (let k = g.start * gs; k < (g.start + g.count) * gs; k++) {
+      const vi = T[k];
+      if (seen.has(vi)) continue;
+      seen.add(vi);
+      ns.push([N[vi * 3], N[vi * 3 + 1], N[vi * 3 + 2]]); ps.push([V[vi * 3], V[vi * 3 + 1], V[vi * 3 + 2]]);
+    }
+    if (ns.length < 6) return null;
+    const C = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (const n of ns) for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) C[r][c] += (n[r] * n[c]) / ns.length;
+    const e = eigen3(C);
+    // (normals all square to one direction, and spread round it)
+    if (!(e[0].value < 0.02 && e[1].value > 0.05)) return null;
+    const a = e[0].vector, l = Math.hypot(...a), d = a.map((x) => x / l);
+    // the point on the axis: nearest all the normals' lines, Σ (I − n nᵀ)(c − p) = 0, and along the axis the middle of
+    // the face (d dᵀ (c − mid) = 0)
+    const A = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], rhs = [0, 0, 0], mid = [0, 0, 0];
+    ps.forEach((P) => { for (let k = 0; k < 3; k++) mid[k] += P[k] / ps.length; });
+    ns.forEach((n, i) => {
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) { const q = (r === c ? 1 : 0) - n[r] * n[c]; A[r][c] += q; rhs[r] += q * ps[i][c]; }
+    });
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) { A[r][c] += d[r] * d[c] * ns.length; rhs[r] += d[r] * d[c] * ns.length * mid[c]; }
+    const M3 = new THREE.Matrix3().set(...A.flat());
+    if (Math.abs(M3.determinant()) < 1e-12) return null;
+    const c = new THREE.Vector3(...rhs).applyMatrix3(M3.invert());
+    return { p: c, d: new THREE.Vector3(...d) };
   }
 
   // The section's plane before its offset: { o (a point on it), n } (THREE.Vector3)

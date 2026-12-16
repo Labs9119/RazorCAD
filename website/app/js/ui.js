@@ -329,6 +329,8 @@ const PATTERN_SKIP_GROUP = (two) => ({ title: 'Instances to Skip', fields: [
   { key: 'skip', type: 'text', label: 'Skip', placeholder: '3, 5', optional: true },
   { key: 'skHint', type: 'hint', text: (f) => (two(f) ? 'Instance numbers to leave out, as row.column: 3.2 is the 3rd along the first direction (or round), 2nd along the second (or ring); 1 is the feature, -2 the first the other way.' : 'Instance numbers to leave out, separated by commas: 1 is the feature, 2 the first copy, -2 the first the other way.') },
 ] });
+// What a Mirror copies (parts made before there was a choice: its features, or with none its bodies)
+const mirrorWhat = (f) => f.what || (f.feature || f.features?.length ? 'features' : 'bodies');
 const patternSources = (title, model = 'pick') => ({ title, fields: [
   { key: 'feature', type: 'feature', label: 'Feature' },
   { key: 'features', type: 'featureList', label: 'More features' },
@@ -439,6 +441,12 @@ const PM_SCHEMAS = {
         ...SM_BEND_CALC,
       ],
     },
+  ],
+  smTab: [
+    { title: 'Tab', fields: [
+      { key: 'sketch', type: 'sketch', label: 'Sketch (closed outline on a face)' },
+      { key: 'tHint', type: 'hint', text: 'Draw a closed outline on the top or bottom face of a flat part of the sheet, touching or overlapping it. It is added to the sheet in that face\'s plane, the sheet\'s thickness, and is in the flat pattern. Where it runs across a bend\'s line where the bend has been cut away, it stays flat: leave a relief between the tab and the rest of the bend so that it can still be folded.' },
+    ] },
   ],
   smEtch: [
     { title: 'Etch Lines', fields: [
@@ -1323,8 +1331,31 @@ const PM_SCHEMAS = {
     PATTERN_SKIP_GROUP((f) => Number(f.rings) > 1),
   ],
   mirror: [
-    { title: 'Mirror Face/Plane', fields: [{ key: 'plane', type: 'plane', label: 'Plane' }] },
-    patternSources('Features to Mirror', 'list'),
+    { title: 'Mirror Face/Plane', fields: [{ key: 'plane', type: 'mirrorPlane', label: 'Mirror about' }] },
+    { title: 'Mirror', fields: [
+      { key: 'what', type: 'select', label: 'Mirror', value: mirrorWhat, onChange: (f, a) => { a.ui.renderPM(); a.updateEdgeHighlights(); }, options: [['bodies', 'Bodies'], ['features', 'Features'], ['sketches', 'Sketches'], ['refs', 'Reference geometry (planes, axes, points)']] },
+      { key: 'whatHint', type: 'hint', text: (f) => ({
+        bodies: 'The bodies as they are here, copied whole to the other side. Features added above the mirror later (drag the rollback bar above it) come across to the copies too.',
+        features: 'The features made again on the other side, on whatever body is there. Click faces on the model, or add features from the list.',
+        sketches: 'Each sketch mirrored as a sketch of its own (under the mirror in the tree), for features to use. It follows its sketch. Click sketches in the tree to add them.',
+        refs: 'Each plane, axis or point mirrored as one of its own (under the mirror in the tree). It follows the one it is mirrored from. Click them in the tree to add them.',
+      })[mirrorWhat(f)] },
+    ] },
+    { title: 'Bodies to Mirror', show: (f) => mirrorWhat(f) === 'bodies', fields: [
+      { key: 'bodies', type: 'bodyList', kinds: ['solid', 'surface'], hint: 'Click them on the model or tick them here.' },
+      { key: 'merge', type: 'check', label: 'Merge each copy with its body (one body)' },
+    ] },
+    { title: 'Features to Mirror', show: (f) => mirrorWhat(f) === 'features', fields: [
+      { key: 'feature', type: 'feature', label: 'Feature' },
+      { key: 'features', type: 'featureList', label: 'More features' },
+      { key: 'faces', type: 'faceList', hint: 'Click faces of the features to mirror (a hole\'s wall, a boss\'s top…): each brings the feature that made it.', empty: 'No faces picked' },
+    ] },
+    { title: 'Sketches to Mirror', show: (f) => mirrorWhat(f) === 'sketches', fields: [
+      { key: 'sketches', type: 'featureList', types: ['sketch'], add: '+ Add a sketch…', label: 'Sketches' },
+    ] },
+    { title: 'References to Mirror', show: (f) => mirrorWhat(f) === 'refs', fields: [
+      { key: 'refs', type: 'featureList', types: ['plane', 'axis', 'point'], add: '+ Add a plane, axis or point…', label: 'References' },
+    ] },
   ],
   spattern: [
     patternSources('Features to Pattern'),
@@ -2588,6 +2619,7 @@ export class UI {
         { icon: 'smBreakCorner', label: 'Break Corner', action: () => a.startFeature('smBreakCorner') },
         { icon: 'smMidSurface', label: 'Mid-Surface', action: () => a.startFeature('smMidSurface') },
         { icon: 'smEtch', label: 'Etch Lines', action: () => a.startFeature('smEtch') },
+        { icon: 'smTab', label: 'Tab', action: () => a.startFeature('smTab') },
         { icon: 'smTabSlot', label: 'Tab and Slot', action: () => a.startFeature('smTabSlot') },
         { icon: 'smForm', label: 'Forming Tools', action: () => a.startFeature('smForm') },
         { icon: 'smGusset', label: 'Gusset', action: () => a.startFeature('smGusset') },
@@ -3763,7 +3795,7 @@ export class UI {
       const rolled = !active(f);
       const err = rolled ? null : res?.errors.get(f.id);
       // (-) marks an under-defined sketch
-      const dof = f.type === 'sketch' && !f.published && !err && !rolled ? this.sketchFreedom(f) : 0;
+      const dof = f.type === 'sketch' && !f.published && !f.mirrorOf && !err && !rolled ? this.sketchFreedom(f) : 0;
       // (⚠ a sketch's note, e.g. the face it is on no longer in the model: a sketch has no Property panel to show it)
       const note = f.type === 'sketch' && !err && !rolled ? res?.notes?.get(f.id) : null;
       // (? references found again as the nearest of look-alikes, after the model changed: to be checked)
@@ -5035,6 +5067,14 @@ export class UI {
           this.renderBodyList(body, f, fd);
         } else if (fd.type === 'bodySel') {
           this.renderBodySel(body, f, fd);
+        } else if (fd.type === 'mirrorPlane') {
+          // (a Mirror's plane: clicked, a plane or a flat face, in the view or the tree; no list to choose from)
+          const nm = f.planeFace ? 'A flat face of the model' : STD_PLANES[f.plane] ? STD_PLANES[f.plane].name : findFeature(doc, f.plane)?.name || '(missing)';
+          body.appendChild(this.row(fd.label, el('div', { class: 'pm-input', 'data-mirror-plane': f.planeFace ? 'face' : f.plane || '' }, `<b>${esc(tr(nm))}</b>`)));
+          const bt = el('button', { class: 'pm-btn' + (pm.mirrorPlanePick ? ' on' : ''), 'data-mirror-plane-pick': '' }, pm.mirrorPlanePick ? 'Click a plane or a flat face…' : 'Pick Another Plane or Face');
+          bt.onclick = () => { pm.mirrorPlanePick = !pm.mirrorPlanePick; this.renderPM(); a.updateEdgeHighlights(); a.status(pm.mirrorPlanePick ? 'Click a plane or a flat face, in the view or the tree, to mirror about.' : 'Pick what to mirror.'); };
+          body.appendChild(bt);
+          if (pm.mirrorPlanePick) body.appendChild(el('div', { class: 'pm-hint' }, tr('Click a plane or a flat face, in the view or the tree, to mirror about.')));
         } else if (fd.type === 'featureList') {
           // more features (a pattern's): listed, each removable, added from the features before this one
           if (!Array.isArray(f[fd.key])) f[fd.key] = [];
@@ -5051,9 +5091,11 @@ export class UI {
             body.appendChild(ul);
           }
           const sel = el('select');
-          sel.appendChild(el('option', { value: '' }, '+ Add a feature…'));
-          for (const x of before.filter((y) => !PATTERN_SKIP.has(y.type) && !y.suppressed && y.id !== f.feature && !L.includes(y.id))) sel.appendChild(el('option', { value: x.id }, esc(x.name)));
-          for (const g of (a.doc.featureFolders || []).filter((y) => !L.includes('folder:' + y.id))) sel.appendChild(el('option', { value: 'folder:' + g.id }, esc(`${g.name} (folder)`)));
+          sel.appendChild(el('option', { value: '' }, fd.add || '+ Add a feature…'));
+          // (fd.types: only features of those types, a Mirror's sketches or planes; else those a pattern can copy, and folders)
+          const can = (y) => (fd.types ? fd.types.includes(y.type) : !PATTERN_SKIP.has(y.type) && y.id !== f.feature) && !y.suppressed && !L.includes(y.id);
+          for (const x of before.filter(can)) sel.appendChild(el('option', { value: x.id }, esc(x.name)));
+          if (!fd.types) for (const g of (a.doc.featureFolders || []).filter((y) => !L.includes('folder:' + y.id))) sel.appendChild(el('option', { value: 'folder:' + g.id }, esc(`${g.name} (folder)`)));
           sel.onchange = () => { if (sel.value) { L.push(sel.value); this.renderPM(); a.preview(true); } };
           const w = el('div', { class: 'pm-input' }); w.appendChild(sel);
           body.appendChild(this.row(fd.label, w));
@@ -5235,7 +5277,7 @@ export class UI {
           const s = el('select');
           for (const [v, l] of options) {
             const o = el('option', { value: v }, esc(tr(l)));
-            if ((f[fd.key] ?? '') === v) o.selected = true;
+            if ((fd.value ? fd.value(f) : f[fd.key] ?? '') === v) o.selected = true; // (fd.value: what it shows when not set)
             s.appendChild(o);
           }
           if (['sweep','surfSweep'].includes(f.type)) s.dataset.sweepField = fd.key;
@@ -5287,7 +5329,7 @@ export class UI {
     if (['extrude', 'revolve'].includes(f.type)) {
       root.appendChild(el('div', { class: 'pm-hint', style: 'padding:0 10px' }, 'Tip: type an equation name or expression (e.g. <code>thickness*2</code>) into any value field. Arrow keys step numbers.'));
     }
-    if (f.type === 'lpattern' || f.type === 'cpattern' || f.type === 'mirror') {
+    if (f.type === 'lpattern' || f.type === 'cpattern') {
       root.appendChild(el('div', { class: 'pm-hint', style: 'padding:0 10px' }, 'Patterns and mirrors repeat the selected boss or cut feature.'));
     }
     if(f.referenceDefinition)this.updateDatumStatus(root,f);
@@ -5893,23 +5935,18 @@ export class UI {
       if (!s.on) return;
     }
     if ((s0.active || 0) === i && (i === 0 || s.on)) g.appendChild(el('div', { class: 'pm-hint' }, tr('The arrow in the view moves this section.')));
-    const sel = el('select');
+    // (where it cuts from: clicked in the view or the tree, no list to choose from; the three standard planes as buttons,
+    // for when they are hidden)
+    const name = s.plane === 'custom' ? s.custom?.name || 'Selected face' : STD_PLANES[s.plane]?.name || s.plane;
+    g.appendChild(this.row('Cut from', el('div', { class: 'pm-input sec-from', 'data-sec-from': s.plane }, `<b>${esc(tr(name))}</b>`)));
+    g.appendChild(el('div', { class: 'pm-hint' }, tr('Click any plane or face, in the view or the tree, to cut from it: a cylinder or cone cuts through its axis, another curved face through the point clicked.')));
+    const std = el('div', { class: 'pm-row sec-std', style: 'display:flex;gap:4px' });
     for (const [k, p] of Object.entries(STD_PLANES)) {
-      const o = el('option', { value: k }, p.name);
-      if (s.plane === k) o.selected = true;
-      sel.appendChild(o);
+      const bt = el('button', { class: 'pm-btn' + (s.plane === k ? ' on' : ''), 'data-sec-plane': k, title: tr(p.name), style: 'flex:1' }, tr(p.name.replace(/ Plane$/, '')));
+      bt.onclick = () => { s.plane = k; s.offset = 0; a.applySection(); this.renderPM(); };
+      std.appendChild(bt);
     }
-    // (the face or plane picked)
-    if (s.custom) {
-      const o = el('option', { value: 'custom' }, s.custom.name || 'Selected face');
-      if (s.plane === 'custom') o.selected = true;
-      sel.appendChild(o);
-    }
-    sel.onchange = () => { s.plane = sel.value; a.applySection(); this.renderPM(); };
-    const wrap = el('div', { class: 'pm-input' });
-    wrap.appendChild(sel);
-    g.appendChild(this.row('Plane', wrap));
-    g.appendChild(el('div', { class: 'pm-hint' }, tr('Or click a flat face or a plane in the view to cut from it.')));
+    g.appendChild(std);
     const offIn = this.exprInput(s.offset, 'mm', (v) => { s.offset = v; a.applySection(); });
     offIn.classList.add('sec-offset');
     g.appendChild(this.row('Offset', offIn));
@@ -7215,7 +7252,8 @@ export class UI {
     const a = this.app;
     if(fd.key==='scope'&&['extrude','revolve','sweep'].includes(f.type))body.appendChild(el('button',{class:'pm-btn','data-feature-scope':'',onclick:()=>{a.pm.scopePick=true;a.pm.sweepCanvas=false;a.pm.profilePick=false;a.pm.extrudePick=false;this.renderPM();a.updateSketchDisplay();}},'Select target bodies in canvas'));
     if (!Array.isArray(f[fd.key])) f[fd.key] = [];
-    const list = (a.result?.bodies || []).filter((b) => (fd.kinds.includes(b.kind) || (b.sheet && fd.kinds.includes('sheet'))) && !(fd.kinds.length === 1 && fd.kinds[0] === 'sheet' && !b.sheet) && (!fd.exclude || b.id !== f[fd.exclude]));
+    // (not the bodies this feature makes itself, a pattern's or mirror's copies)
+    const list = (a.result?.bodies || []).filter((b) => bodyOwner(b.id) !== f.id && (fd.kinds.includes(b.kind) || (b.sheet && fd.kinds.includes('sheet'))) && !(fd.kinds.length === 1 && fd.kinds[0] === 'sheet' && !b.sheet) && (!fd.exclude || b.id !== f[fd.exclude]));
     if (fd.hint) body.appendChild(el('div', { class: 'pm-hint' }, esc(fd.hint)));
     const ul = el('div', { class: 'pm-list' });
     if (!list.length) ul.appendChild(el('div', { class: 'li pm-hint' }, `No ${fd.kinds.length === 1 && fd.kinds[0] === 'surface' ? 'surface' : 'solid'} bodies before this feature`));

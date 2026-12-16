@@ -39,7 +39,7 @@ import { docVariables, lostFailures } from './dimids.js';
 // sheet metal features (they keep a body's flat pattern up to date)
 // sheet metal features that make new bodies (from sketches)
 const SHEET_NEW = new Set(['smBase', 'smExtrude', 'smLoft', 'smTransition', 'smEndFlange']);
-const SHEET_TYPES = new Set(['smReliefPatch', 'smMidSurface', 'smBreakCorner', 'smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange']);
+const SHEET_TYPES = new Set(['smReliefPatch', 'smMidSurface', 'smBreakCorner', 'smEndFlange', 'smBase', 'smFlange', 'smCornerRelief', 'smClosedCorner', 'smUnfold', 'smFold', 'smConvert', 'smLoft', 'smTransition', 'smHem', 'smExtrude', 'smSketchBend', 'smJog', 'smCrossBreak', 'smTabSlot', 'smForm', 'smGusset', 'smProfileFlange', 'smTab']);
 
 // Crash reports: keep enough of the call stack to see where a deep kernel recursion started.
 Error.stackTraceLimit = 80;
@@ -919,6 +919,7 @@ function findEdgeInfo(body, ref) {
   // (an edge found near, not at, the old place must have the same faces on its sides, when they are known)
   const fits = (c) => !Array.isArray(ref.fn) || sameSides(edgeSides(c), ref.fn);
   const raw = search(ref.p);
+  if (ref.exact) return raw.best && raw.bd < Math.max(1e-3, b.diag * 1e-5) ? refFound(ref, raw.best, false) : refLost(ref);
   // (an edge where it was, made by what its name says: that edge; another edge there now: the edge by its name)
   const named = refLog && ref.gen && edgeGens?.get(ref.gen.f);
   if (raw.best && raw.bd < Math.max(1e-3, b.diag * 1e-4) && (!named || genMatch(named, raw.best, genTol(body), ref.gen))) return refFound(ref, raw.best, false);
@@ -1081,6 +1082,7 @@ function findFace(body, ref, facing = false) {
   let hit = null, moved = false, guess = false;
   const raw = search(ref.p);
   if (raw.best && raw.bd < 1e-3) hit = raw.best;
+  else if (ref.exact) return refLost(ref);
   else {
     moved = true;
     const mapped = ref.box ? search(mapIntoBox(ref.p, ref.box, b)) : null;
@@ -1775,6 +1777,7 @@ function findVertex(body, ref) {
   const ok = (r) => r.best && r.bd < tol && (r.bd < 1e-3 || r.second > r.bd * 1.6);
   const raw = search(ref.p);
   if (raw.best && raw.bd < 1e-3) return raw.best;
+  if (ref.exact) return null;
   const mapped = ref.box ? search(mapIntoBox(ref.p, ref.box, b)) : null;
   const choices = [raw, mapped].filter((r) => r && ok(r)).sort((x, y) => x.bd - y.bd);
   return choices.length ? choices[0].best : null;
@@ -3642,13 +3645,23 @@ async function rebuild(doc, previewId = null, opts = {}) {
         try { if (mk.IsDone()) { const t = R.cast(mk.Face()); owned.push(t); tools.push(t); } } finally { mk.delete(); surface.delete(); }
       } catch { /* (an unbounded surface that cannot be made a face: the face itself) */ }
       tools.push(base);
+      // (how far along the extrusion a shape's edges go, lowest and highest: from points on them, not its box, which
+      // on a part at an angle to the world's axes reaches further than the shape does)
+      const span = (sh) => {
+        let lo = Infinity, hi = -Infinity;
+        for (const e of sh.edges) for (const t of [0, 0.25, 0.5, 0.75, 1]) { const z = dir * dot(sub(vec(e.pointAt(t)), fr.o), fr.n); lo = Math.min(lo, z); hi = Math.max(hi, z); }
+        return [lo, hi];
+      };
+      const [, far] = span(long);
       for (const t of tools) {
         let pieces;
         try { pieces = splitBy(long, t); } catch { continue; }
         if (pieces.length < 2) continue;
-        const h = (sh) => { const b = bbox(sh); let lo = Infinity; for (const x of [b.min[0], b.max[0]]) for (const y of [b.min[1], b.max[1]]) for (const z of [b.min[2], b.max[2]]) lo = Math.min(lo, dir * dot(sub([x, y, z], fr.o), fr.n)); return lo; };
-        const tol = Math.max(1e-4, bbox(long).diag * 1e-6), keep = pieces.filter((p) => h(p) < tol);
+        const tol = Math.max(1e-4, bbox(long).diag * 1e-6), keep = pieces.filter((p) => span(p)[0] < tol);
         if (!keep.length || keep.length === pieces.length) continue;
+        // (a piece that still runs to the far end: part of the profile passes beside the face, even carried on past its
+        // edges, and would not stop on it)
+        if (keep.some((p) => span(p)[1] > far - tol * 10)) throw new Error('Part of the profile passes beside the end face and would not stop on it: make the profile smaller than the face (seen along the extrusion), or pick a face that covers it');
         let out = keep[0];
         for (const p of keep.slice(1)) out = out.fuse(p);
         return out;
@@ -4640,6 +4653,15 @@ async function rebuild(doc, previewId = null, opts = {}) {
   };
   const xTurn = (deg, o, d) => ({ pt: (p) => rotV(p, deg, o, d), dir: (n) => rotV(n, deg, [0, 0, 0], d), shape: (sh) => sh.rotate(deg, o, d) });
   const xMirror = (o, n0) => { const n = unit(n0); return { pt: (p) => sub(p, mul(n, 2 * dot(sub(p, o), n))), dir: (d) => sub(d, mul(n, 2 * dot(d, n))), shape: (sh) => sh.mirror(n, o) }; };
+  // A sketch, plane, axis or point that a Mirror made of another (f.mirrorOf: { mirror, src }): the mirror's transform
+  const mirrorOfX = (f) => {
+    const m = doc.features.find((x) => x.id === f.mirrorOf.mirror);
+    if (!m) throw new Error('The Mirror this came from no longer exists');
+    if (m.suppressed) throw new Error(`${m.name} is suppressed`);
+    const fr = planes.get(m.id + '#mirror');
+    if (!fr) throw new Error(`${m.name} failed`);
+    return xMirror(fr.o, fr.n);
+  };
   // a transform as a 3×4 matrix (columns: where the axes go; last: where the origin goes)
   const xMatrix = (X) => {
     const o = X.pt([0, 0, 0]), [a, b, c] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((d) => X.dir(d));
@@ -4657,7 +4679,10 @@ async function rebuild(doc, previewId = null, opts = {}) {
       if (v3(o.d)) o.d = X.dir(o.d);
       if (v3(o.c)) o.c = X.pt(o.c);
       if (Array.isArray(o.fn)) o.fn = o.fn.map((x) => (v3(x?.n) ? { ...x, n: X.dir(x.n) } : x));
-      delete o.box;
+      // (a copy's edge or face is where the copy puts it, or not there at all: never a look-alike near it, nor the
+      // original's edge by its name, so a mirrored fillet never rounds the original's other corners)
+      delete o.box; delete o.gen; delete o.guess; delete o.body;
+      o.exact = true;
     }
     for (const k of Object.keys(o)) if (o[k] && typeof o[k] === 'object') moveRefs(o[k], X);
   };
@@ -4908,12 +4933,15 @@ async function rebuild(doc, previewId = null, opts = {}) {
         (pf.faces || []).forEach((r, i) => { const id = faceFeature(r, i); if (!ids.includes(id)) ids.push(id); });
         const bodyRecs = (pf.bodies || []).map((id) => needBody(id));
         if (!ids.length && !bodyRecs.length) throw new Error('Select the features, faces or bodies to pattern');
-        return { ids, bodyRecs };
+        // (copied in the tree's order, whatever order they were picked in: a fillet's copy needs its extrusion's copy
+        // made first; first: the one picked first, where the copies are placed from)
+        const pos = (id) => { const i = doc.features.findIndex((x) => x.id === id); return i < 0 ? Infinity : i; };
+        return { ids: [...ids].sort((x, y) => pos(x) - pos(y)), first: ids[0], bodyRecs };
       };
       // (where the copies are placed from: the first feature's place, or the first body's middle)
       const patternCentre = (pf) => {
-        const { ids, bodyRecs } = patternSources(pf);
-        if (ids.length) return sourceCentre(ids[0]);
+        const { ids, first, bodyRecs } = patternSources(pf);
+        if (ids.length) return sourceCentre(first);
         const b = bbox(bodyRecs[0].shape);
         return mul(add(b.min, b.max), 0.5);
       };
@@ -4928,13 +4956,21 @@ async function rebuild(doc, previewId = null, opts = {}) {
         }
         return out;
       };
-      const patternAll = async (pf, xs) => {
+      // (merge: each copy of a solid body joined to that body, not a body of its own; a mirror's)
+      const patternAll = async (pf, xs, merge = false) => {
         const { ids, bodyRecs } = patternSources(pf);
         for (const id of ids) await instances(pf, id, xs);
         let flatLost = 0;
         for (const rec of bodyRecs) {
+          if (merge && solids.includes(rec) && !rec.sheet) {
+            let shape = rec.shape;
+            for (const X of xs) { const c = X.shape(rec.shape.clone()); shape = shape.fuse(c); applied.push({ op: 'add', tool: c }); }
+            replaceSolid(rec, unify(shape), pf.id);
+            continue;
+          }
           // (each copy is called after the body it is a copy of, numbered on from it: "Blade (2)", "Blade (3)"…)
-          const src = doc.bodies?.[rec.id]?.name || rec.name || doc.features.find((y) => y.id === String(rec.id).split('.')[0])?.name || 'Body';
+          // (named as the body shows in the tree: its own name, else the last feature that changed it)
+          const src = doc.bodies?.[rec.id]?.name || rec.name || doc.features.find((y) => y.id === rec.last)?.name || doc.features.find((y) => y.id === String(rec.id).split('.')[0])?.name || 'Body';
           for (const [k, X] of xs.entries()) {
             const shape = X.shape(rec.shape.clone());
             const nr = bodyRec(newId(pf.id), shape, pf.id, []);
@@ -4951,12 +4987,30 @@ async function rebuild(doc, previewId = null, opts = {}) {
       };
       switch (f.type) {
         case 'sketch': {
+          // (a mirrored copy of another sketch: its geometry as that sketch has it now, on the other side. Its normal is the
+          // mirror image of the other's, so an extrusion of it goes the mirrored way; its u axis the other way round, and
+          // so its points' x negated and its arcs running from their other end. Text stays reading the right way round)
+          if (f.mirrorOf) {
+            const X = mirrorOfX(f), s0 = sketches.get(f.mirrorOf.src);
+            if (!s0) throw new Error('The sketch to mirror is missing or failed');
+            const F = s0.frame, frame = { o: X.pt(F.o), u: mul(X.dir(F.u), -1), v: X.dir(F.v), n: X.dir(F.n) };
+            const src = s0.sk, data = JSON.parse(JSON.stringify({ points: src.points || [], curves: src.curves || [], constraints: [], nextSid: src.nextSid, texts: src.texts || [] }));
+            for (const q of data.points) q.x = -q.x;
+            for (const c of data.curves) if (c.type === 'arc' || c.type === 'earc') [c.p1, c.p2] = [c.p2, c.p1];
+            for (const t of data.texts) { t.x = -t.x; t.angle = -(+t.angle || 0); }
+            Object.assign(f, data);
+            sketchBodies.set(f.id, pending.length ? { body: null, lazy: { base: body, tools: pending.map((x) => x.tool) }, frame, surfaces: surfaces.map((x) => x.shape) } : { body, frame, surfaces: surfaces.map((x) => x.shape) });
+            sketches.set(f.id, { frame, sk: f });
+            res.sketches[f.id] = { frame, rev: f.rev, data };
+            if (f.texts?.length) res.sketches[f.id].textPolys = textOutlines(f.texts);
+            break;
+          }
           const frame = orientFrame(faceSketchFrame(f) || resolveFrame(f.plane.ref, f.plane), f.plane.rot);
           // (with cuts waiting: the body it was drawn on is worked out only if asked for, by sectionCurves)
           sketchBodies.set(f.id, pending.length ? { body: null, lazy: { base: body, tools: pending.map((x) => x.tool) }, frame, surfaces: surfaces.map((x) => x.shape) } : { body, frame, surfaces: surfaces.map((x) => x.shape) });
           if (f.entities) S.migrateSketch(f, vars);
           if (f.constraints?.some((k) => k.type === 'equation')) S.updateEquationCurves(f, vars);
-          const lost = updateProjections(f, frame, dense ? null : body, sketches, surfaces.map((x) => x.shape));
+          const lost = updateProjections(f, frame, dense ? null : body, sketches, surfaces.map((x) => x.shape), { axes, points });
           const sol = solveSketch(f, ev);
           sketches.set(f.id, { frame, sk: f });
           res.sketches[f.id] = { frame, rev: f.rev, data: { points: f.points, curves: f.curves, constraints: f.constraints, nextSid: f.nextSid, ...(f.patterns ? { patterns: f.patterns } : {}) } };
@@ -4974,6 +5028,14 @@ async function rebuild(doc, previewId = null, opts = {}) {
         case 'plane': {
           // (published by a master part: it is where the master has it)
           if (f.fixedFrame) { planes.set(f.id, f.fixedFrame); res.planes[f.id] = f.fixedFrame; break; }
+          // (mirrored by a Mirror: the other plane's place and normal mirrored, its u axis too)
+          if (f.mirrorOf) {
+            const X = mirrorOfX(f), s0 = planes.get(f.mirrorOf.src);
+            if (!s0) throw new Error('The plane to mirror is missing or failed');
+            const u = X.dir(s0.u), n = X.dir(s0.n), fr = { o: X.pt(s0.o), u, v: cross(n, u), n };
+            planes.set(f.id, fr); res.planes[f.id] = fr;
+            break;
+          }
           const refs = planeRefs(f);
           const type = inferPlaneType(refs, !!f.through);
           if (!type&&!f.referenceDefinition) throw new Error('These references do not define a plane — pick a face/plane, an edge/axis or points');
@@ -5348,8 +5410,28 @@ async function rebuild(doc, previewId = null, opts = {}) {
           break;
         }
         case 'mirror': {
-          const fr = resolveFrame(f.plane);
-          await patternAll(f, [xMirror(fr.o, fr.n)]);
+          // what: 'bodies' (copied whole: everything done to them before the mirror comes along, and with merge each
+          // copy joined to its body), 'features' (the features run again on the other side), 'sketches' / 'refs'
+          // (each a sketch / plane / axis / point of its own, after the mirror in the tree: see mirrorOf); none
+          // (parts made before there was a choice): its features and its bodies
+          // (planeFace: a flat face picked on the model, { p, n }, found again each rebuild, instead of a plane; the plane
+          // it gives kept for the mirror's own sketches and references, made after the face may have gone)
+          let fr;
+          if (f.planeFace) {
+            const hit = body && findFace(body, { ...f.planeFace });
+            if (!hit) throw new Error('The face to mirror about is no longer in the model: pick a plane or a flat face again');
+            fr = frameOnPlane(hit.p, hit.n);
+            res.features[f.id] = { ...(res.features[f.id] || {}), planeFace: { p: hit.p, n: hit.n } };
+          } else fr = resolveFrame(f.plane);
+          planes.set(f.id + '#mirror', fr);
+          if (f.what === 'sketches' || f.what === 'refs') {
+            const n = (f.what === 'sketches' ? f.sketches : f.refs)?.length || 0;
+            if (!n) throw new Error(f.what === 'sketches' ? 'Select the sketches to mirror' : 'Select the planes, axes or points to mirror');
+            res.notes[f.id] = `${n} ${f.what === 'sketches' ? `sketch${n > 1 ? 'es' : ''}` : `reference${n > 1 ? 's' : ''}`} mirrored`;
+            break;
+          }
+          const g = f.what === 'bodies' ? { ...f, feature: null, features: [], faces: [] } : f.what === 'features' ? { ...f, bodies: [] } : f;
+          await patternAll(g, [xMirror(fr.o, fr.n)], f.what === 'bodies' && !!f.merge);
           break;
         }
         case 'spattern': {
@@ -5374,7 +5456,7 @@ async function rebuild(doc, previewId = null, opts = {}) {
           // chosen, or the feature's own sketch plane (else Front)
           let fr;
           if (f.plane) fr = resolveFrame(f.plane);
-          else { const sd = patternSources(f).ids[0], sf = sd && doc.features.find((x) => x.id === sd); fr = (sf?.sketch && sketches.get(sf.sketch)?.frame) || STD.front; }
+          else { const sd = patternSources(f).first, sf = sd && doc.features.find((x) => x.id === sd); fr = (sf?.sketch && sketches.get(sf.sketch)?.frame) || STD.front; }
           const rows = String(f.table || '').split(/[\n;]+/).map((r) => r.trim()).filter((r) => r && !/^[#/]/.test(r));
           const xs = [];
           for (const [i, r] of rows.entries()) {
@@ -9658,6 +9740,22 @@ async function rebuild(doc, previewId = null, opts = {}) {
           res.notes[f.id] = `${out.count} etch line segment${out.count === 1 ? '' : 's'} in the flat pattern and DXF`;
           break;
         }
+        case 'smTab': {
+          // material added to a sheet metal body in the plane of one of its flat faces: the sketch's closed outline,
+          // drawn on that face and touching it (in the flat pattern too)
+          if (!f.sketch) throw new Error('Select the sketch with the tab\'s outline, drawn on a flat face of the sheet');
+          const sk = getSketch(f.sketch), region = sketchRegion(sk);
+          let rec = null, out = null;
+          for (const r of sheetRecs()) {
+            if (r.sheet.stale) continue;
+            out = SM.addTab(r.sheet, region, sk.frame);
+            if (out) { rec = r; break; }
+          }
+          if (!rec) throw new Error('The tab is not on a flat face of a sheet metal body, or does not touch it: draw it on the top or bottom face of a flat part, touching an edge');
+          setSheet(rec, out.sheet);
+          res.notes[f.id] = `Tab: ${+out.area.toFixed(1)} mm² of sheet added`;
+          break;
+        }
         case 'smSketchBend':
         case 'smJog': {
           // bend lines drawn on a flat face of a sheet metal body (a jog: one line, two opposite bends)
@@ -10241,6 +10339,13 @@ async function rebuild(doc, previewId = null, opts = {}) {
           break;
         }
         case 'axis': {
+          if (f.mirrorOf) {
+            const X = mirrorOfX(f), a0 = axes.get(f.mirrorOf.src);
+            if (!a0) throw new Error('The axis to mirror is missing or failed');
+            const value = { o: X.pt(a0.o), d: X.dir(a0.d) };
+            axes.set(f.id, value); res.axes[f.id] = value;
+            break;
+          }
           if(f.referenceDefinition&&!f.referenceLegacy){const {solved}=referenceDatum(f),value=solved.value;axes.set(f.id,value);res.axes[f.id]=value;break;}
           let o, d;
           if (f.axisType === 'twoPlanes') {
@@ -10290,6 +10395,13 @@ async function rebuild(doc, previewId = null, opts = {}) {
           break;
         }
         case 'point': {
+          if (f.mirrorOf) {
+            const X = mirrorOfX(f), p0 = points.get(f.mirrorOf.src);
+            if (!p0) throw new Error('The point to mirror is missing or failed');
+            const p = X.pt(p0);
+            points.set(f.id, p); res.points[f.id] = p;
+            break;
+          }
           if(f.referenceDefinition&&f.pointType!=='coords'){const {solved}=referenceDatum(f);points.set(f.id,solved.value);res.points[f.id]=solved.value;break;}
           let p;
           if (f.pointType === 'coords') {
@@ -10448,7 +10560,7 @@ async function rebuild(doc, previewId = null, opts = {}) {
 }
 
 // Refresh the targets of projected (linked) geometry from their sources.
-function updateProjections(f, frame, body, sketches, surfaceShapes = []) {
+function updateProjections(f, frame, body, sketches, surfaceShapes = [], refs = {}) {
   let lost = 0;
   const cache = new Map();
   // (the body's size: only worked out when a projection needs it, the exact box is slow on a big body)
@@ -10483,6 +10595,13 @@ function updateProjections(f, frame, body, sketches, surfaceShapes = []) {
         // intersection curves: where the sketch plane cuts the bodies
         if (!cache.has('section')) cache.set('section', sectionPrims([...(body ? solidsOf(body) : []), ...surfaceShapes], frame, diag()));
         prims = cache.get('section');
+      } else if (src.kind === 'axis') {
+        // a reference axis (the Axis feature, as built before this sketch)
+        const ax = refs.axes?.get(src.id);
+        prims = ax ? S.projectAxis(frame, ax.o, ax.d) : null;
+      } else if (src.kind === 'refPoint') {
+        const p = refs.points?.get(src.id);
+        prims = p ? [{ type: 'point', p: S.toFrame2D(frame, p) }] : null;
       } else if (src.kind === 'vertex') {
         const best = findVertex(body, src);
         if (best) {

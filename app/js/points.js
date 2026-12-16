@@ -63,7 +63,7 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((x) => x / l); };
 const at = (P, i) => [P[3 * i], P[3 * i + 1], P[3 * i + 2]];
 // (a symmetric 3 × 3 matrix's eigen vectors by Jacobi: [{ value, vector }] smallest first)
-function eigen3(A) {
+export function eigen3(A) {
   const a = A.map((r) => r.slice()), V = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
   for (let it = 0; it < 60; it++) {
     let p = 0, q = 1;

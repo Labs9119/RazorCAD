@@ -47,7 +47,8 @@ existing features are referred to by the ids given in the part description)
 5. Reference plane offset from another: { "id": "pl1", "type": "plane", "refs": [{ "kind": "plane", "id": "top" }], "offset": 30, "flip": false }
 6. Linear pattern: { "type": "lpattern", "feature": "<feature id>", "dir1": "x" | "y" | "z", "dist1": 20, "count1": 4, "dir2": "none" | "x" | "y" | "z", "dist2": 20, "count2": 2 }
    Circular pattern: { "type": "cpattern", "feature": "<feature id>", "axis": "x" | "y" | "z", "angle": 360, "count": 6, "equal": true }
-   Mirror: { "type": "mirror", "feature": "<feature id>", "plane": "front" | "top" | "right" | "<plane id>" }
+   Mirror: { "type": "mirror", "what": "bodies" | "features", "bodies": ["<body id>"], "merge": false, "feature": "<feature id>", "features": ["<feature id>"], "plane": "front" | "top" | "right" | "<plane id>" }
+     ("bodies": the bodies copied whole, as new bodies or with "merge" joined to them; "features": the features made again)
 7. Shell: { "type": "shell", "thickness": 2, "faces": [{ "p": [x, y, z], "n": [nx, ny, nz] }] } (faces to remove: a point on each face and its outward normal)
 8. Sheet metal:
    Base flange: { "type": "smBase", "sketch": "s1", "thickness": 2, "radius": 2, "kFactor": 0.44, "reverse": false } (closed sketch → flat sheet along n)

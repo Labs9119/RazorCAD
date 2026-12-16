@@ -2796,6 +2796,9 @@ export class Sketcher {
     }
     if (best) return best;
     if(source.startsWith('sketch:'))return null;
+    // reference points and axes built before this sketch (as drawn in the view), for relations and dimensions to them
+    const ref = this.refGeometryHit(m, vertices, myIdx);
+    if (ref) return ref;
     const v = vertices ? vp.pickVertex(ev) : null;
     if (v) return { kind: 'extVertex', p: v.point.toArray() };
     const e = this.tool === 'intersect' ? null : vp.pickEdge(ev);
@@ -2812,10 +2815,55 @@ export class Sketcher {
     return null;
   }
 
+  // A reference point or axis (Point / Axis features before this sketch, shown) near the cursor m (screen).
+  // Axes are drawn through the view's turning point, as long as the planes; picked within 6 px of that line.
+  refGeometryHit(m, vertices = true, myIdx = -1) {
+    const vp = this.vp, doc = this.app.doc, res = this.app.result;
+    const before = (f) => !f.suppressed && (myIdx < 0 || doc.features.indexOf(f) < myIdx) && (this.app.refShown?.(f) ?? true);
+    let best = null, bd = 8;
+    if (vertices) for (const f of doc.features) {
+      if (f.type !== 'point' || !before(f) || !res.points?.has(f.id)) continue;
+      const w = res.points.get(f.id), sp = vp.project(w), dd = Math.hypot(sp.x - m.x, sp.y - m.y);
+      if (dd < bd) { bd = dd; best = { kind: 'extRefPoint', id: f.id, p: w.toArray() }; }
+    }
+    if (best) return best;
+    bd = 6;
+    const pivot = vp.rotationPivot(), half = vp.planeSize() * 0.6;
+    for (const f of doc.features) {
+      if (f.type !== 'axis' || !before(f) || !res.axes?.has(f.id)) continue;
+      const a = res.axes.get(f.id), c = a.o.clone().addScaledVector(a.d, pivot.clone().sub(a.o).dot(a.d));
+      const p1 = vp.project(c.clone().addScaledVector(a.d, -half)), p2 = vp.project(c.clone().addScaledVector(a.d, half));
+      const dd = S.segDist(m.x, m.y, p1.x, p1.y, p2.x, p2.y);
+      if (dd < bd) { bd = dd; best = { kind: 'extAxis', id: f.id, o: a.o.toArray(), d: a.d.toArray() }; }
+    }
+    return best;
+  }
+
+  // Pick a reference axis or point by its feature (clicked in the tree while sketching): selected through a linked
+  // reference, as a click on it in the view does. Returns false when it isn't one this sketch can use.
+  pickRefFeature(id) {
+    const doc = this.app.doc, res = this.app.result, f = doc.features.find((x) => x.id === id);
+    const i = doc.features.indexOf(f), my = doc.features.indexOf(this.f);
+    if (!f || f.suppressed || (my >= 0 && i > my)) return false;
+    let ext = null;
+    if (f.type === 'axis' && res.axes?.has(id)) { const a = res.axes.get(id); ext = { kind: 'extAxis', id, o: a.o.toArray(), d: a.d.toArray() }; }
+    else if (f.type === 'point' && res.points?.has(id)) ext = { kind: 'extRefPoint', id, p: res.points.get(id).toArray() };
+    if (!ext) return false;
+    const hit = this.materializeExternal(ext, { x: 0, y: 0 });
+    if (!hit) return false;
+    this.sel.add(hit.id);
+    this.pruneUnusedRefs();
+    this.redraw();
+    this.app.ui.renderPM();
+    this.app.ui.refreshCommandStates();
+    return true;
+  }
+
   externalPrims(ext) {
     if (ext.kind === 'extSection') return ext.chain.map((i) => this.sectionPrims[i]);
     const fr = this.frameArr();
-    if (ext.kind === 'extPoint' || ext.kind === 'extVertex') return [{ type: 'point', p: S.toFrame2D(fr, ext.p) }];
+    if (ext.kind === 'extPoint' || ext.kind === 'extVertex' || ext.kind === 'extRefPoint') return [{ type: 'point', p: S.toFrame2D(fr, ext.p) }];
+    if (ext.kind === 'extAxis') return S.projectAxis(fr, ext.o, ext.d);
     return this.tool === 'intersect' ? S.intersectCurve(fr, ext.geom) : S.projectCurve(fr, ext.geom, { preserveSpline: true });
   }
 
@@ -2824,6 +2872,8 @@ export class Sketcher {
     if (ext.kind === 'extPoint') return { kind: 'sketchPoint', fid: ext.fid, pid: ext.pid };
     if (ext.kind === 'extCurve') return { kind: 'sketch', fid: ext.fid, cid: ext.cid, ...(this.tool === 'intersect' ? { intersection: true } : {}) };
     if (ext.kind === 'extVertex') return { kind: 'vertex', p: ext.p };
+    if (ext.kind === 'extAxis') return { kind: 'axis', id: ext.id };
+    if (ext.kind === 'extRefPoint') return { kind: 'refPoint', id: ext.id };
     return { kind: 'edge', p: ext.mid };
   }
 
@@ -2859,6 +2909,7 @@ export class Sketcher {
     for (const k of this.f.constraints) {
       if (k.type !== 'projected' || !k.src || k.src.kind !== src.kind) continue;
       const same = src.kind === 'edge' || src.kind === 'vertex' ? near(k.src.p, src.p)
+        : src.kind === 'axis' || src.kind === 'refPoint' ? k.src.id === src.id
         : src.kind === 'sketch' ? k.src.fid === src.fid && k.src.cid === src.cid && !!k.src.intersection === !!src.intersection
           : k.src.fid === src.fid && k.src.pid === src.pid;
       if (!same) continue;

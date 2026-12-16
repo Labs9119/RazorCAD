@@ -383,7 +383,7 @@ An **assembly** keeps its own up axis in the same way (View ▸ Up Axis, the sta
 
 ## Section view
 
-**Tools ▸ Section View…** (or the Evaluate tab) cuts the model open on a plane so you can see inside. Choose the plane, an offset (equations are allowed) and flip the side kept. With a flat face, a plane or a sketch selected when you start, the cut starts on it; while the panel is open, click a flat face or a plane to cut from it instead. Drag the blue arrow on the cut to move it along its normal (the offset follows, in round steps; looking straight along it, drag up to bring it toward you). Tick **Section 2** (and **Section 3**) to cut with two or three planes at once: only what all of them cut away is removed, e.g. a quarter cut. The arrow and a click in the view move the section you changed last. It works the same in assemblies (Evaluate ▸ Section View): every component is cut and capped, and a click on a component's flat face cuts from it. ✓ keeps the cut on while you work; the Section View button then opens the panel again, and ✗ removes the cut. Saved with a cut on, a part or assembly opens with it again, and each tab keeps its own cut. Each cut body or component gets its own cap, filled with the colour it is shown in (its appearance, else its material's colour), outlined, and hatched over that with section lines whose pattern follows its material: single lines with no material set, lines in pairs for steels, every other line dashed for brass, bronze and copper, lines crossed at twice the spacing for aluminium and titanium, crossed lines for plastics and rubber, and long dashes for wood and board. The hatch angle and spacing also change from body to body, so touching parts of one material still read apart.  Section View can't be used inside a sketch. {idx:section view}
+**Tools ▸ Section View…** (or the Evaluate tab) cuts the model open on a plane so you can see inside. Click the plane or face to cut from, in the view or the tree (or use the **Front**, **Top** and **Right** buttons), then set an offset (equations are allowed) and flip the side kept. A flat face or a plane cuts on its own plane; a cylinder or cone cuts through its axis, facing you as near as it can; any other curved face cuts through the point clicked, facing you. With a face, a plane or a sketch selected when you start, the cut starts on it. Drag the blue arrow on the cut to move it along its normal (the offset follows, in round steps; looking straight along it, drag up to bring it toward you). Tick **Section 2** (and **Section 3**) to cut with two or three planes at once: only what all of them cut away is removed, e.g. a quarter cut. The arrow and a click in the view move the section you changed last. It works the same in assemblies (Evaluate ▸ Section View): every component is cut and capped, and a click on a component's face (or a plane in the view or the tree) cuts from it. ✓ keeps the cut on while you work; the Section View button then opens the panel again, and ✗ removes the cut. Saved with a cut on, a part or assembly opens with it again, and each tab keeps its own cut. Each cut body or component gets its own cap, filled with the colour it is shown in (its appearance, else its material's colour), outlined, and hatched over that with section lines whose pattern follows its material: single lines with no material set, lines in pairs for steels, every other line dashed for brass, bronze and copper, lines crossed at twice the spacing for aluminium and titanium, crossed lines for plastics and rubber, and long dashes for wood and board. The hatch angle and spacing also change from body to body, so touching parts of one material still read apart.  Section View can't be used inside a sketch. {idx:section view}
 
 # Selecting
 
@@ -590,7 +590,7 @@ If a source edit such as a fillet separates formerly joined endpoints, their pro
 
 Splines projected from another sketch remain linked splines, preserving their control points, degree and weights. Earlier projections saved as line segments retain that representation.
 
-Click a model edge, or an entity of an earlier sketch, to project it into this sketch. Or select edges first and then click **Project Edges** (or press [[E]]): they are projected at once. Projected geometry is drawn in **purple**, is linked and updates when the source changes (relation "On Edge ⇲"). The ends of projected lines are joined to each other and to sketch geometry already there, so the edges of a face give a closed outline ready to extrude. While the tool is active, the outline where the sketch plane cuts the bodies is drawn in teal; clicking it converts the whole outline. This works for solids and surfaces. {idx:Project Edges}
+Click a model edge, or an entity of an earlier sketch, to project it into this sketch. Or select edges first and then click **Project Edges** (or press [[E]]): they are projected at once. Projected geometry is drawn in **purple**, is linked and updates when the source changes (relation "On Edge ⇲"). The ends of projected lines are joined to each other and to sketch geometry already there, so the edges of a face give a closed outline ready to extrude. While the tool is active, the outline where the sketch plane cuts the bodies is drawn in teal; clicking it converts the whole outline. This works for solids and surfaces. Projected lines, arcs and circles can be trimmed, split and extended and stay linked along their source: a trimmed line stays on its source's line and a trimmed arc or circle on its source's circle (the same centre and radius), with their ends where they were cut. {idx:Project Edges}
 
 ### Selecting source sketches for Project and Intersection
 
@@ -640,6 +640,8 @@ Select entities ([[Ctrl]]+click for several, or drag a box from empty space: lef
 | 2 or more curves (including splines, ellipses or mixed line/curve selections) | Equal Curve Length; for lines only, use Equal |
 | 2 points + line | Symmetric (about the line) |
 | 3 lines | Symmetric (two lines about a centerline) |
+
+**Relations to reference axes and points:** while sketching, the reference axes and points made before the sketch are shown. Click one in the view or in the feature tree and it comes into the sketch as a linked construction line (an axis running through the sketch plane: a point) or point, selected with whatever else you had selected; relate or dimension to it as to any line or point, Collinear with an axis or Coincident with a reference point, say. It follows the axis or point when it moves, and is taken out again when nothing uses it. {idx:reference axis, in a sketch}
 
 Relations are shown as small green glyphs next to the geometry. Click a glyph to select it, then press [[Del]] to remove it. Hovering a glyph highlights the entities it ties together. For several selected entities, relations already implied by existing constraints are skipped while useful relations are added. A relation refused says why: one that is **already satisfied** names the relations that already define the geometry that way (an information message); one that **would over-define** the sketch names the relations or dimensions in its way. Either way those relations are selected, so you can delete one and add the new relation instead. A true conflict rejects the entire request without changing the sketch.
 
@@ -858,7 +860,7 @@ End conditions:
 | Two sides | Independent Depth and Second depth on opposite sides of the profile plane |
 | Through All / Through All – Both | Through every body, in one or both directions |
 | Up To Vertex | Click a model vertex or choose a reference point |
-| Up To Surface | Click a model face or choose a plane; angled surfaces are supported and the extrusion is trimmed to the surface. A curved face (cylindrical, conical, spherical or freeform) {idx:Up To Surface, curved face} is taken too: the extrusion stops on it all over, carried on past the face's edges where the profile reaches beyond them, and joins it with no gap. A curved end needs the extrusion to start at the sketch plane (or an offset from it) |
+| Up To Surface | Click a model face or choose a plane; angled surfaces are supported and the extrusion is trimmed to the surface. A curved face (cylindrical, conical, spherical or freeform) {idx:Up To Surface, curved face} is taken too: the extrusion stops on it all over, carried on past the face's edges where the profile reaches beyond them, and joins it with no gap. The profile must lie within the face's surface seen along the extrusion: a boss wider than a cylinder it runs up to would pass beside it, so that is an error rather than a boss running on through (make the profile smaller, or pick a face that covers it). A curved end needs the extrusion to start at the sketch plane (or an offset from it) |
 | Offset From Surface | As Up To Surface, at a set distance from it (from a curved face: that far short of it all over) |
 
 **Second Side**: with a one-sided end condition (Blind, Through All, Up To Vertex, Up To Surface or Offset From Surface), tick **Second side** to extrude the other way from the start as well, to an end of its own: Blind (its own Depth), Through All, Up To Vertex, Up To Surface or Offset From Surface, with its own vertex or surface picker (**Pick second side surface in canvas**). The second side always goes the opposite way to the first: an end of the second side that lies on the first side's side of the profile is refused. Both sides share the start, the operation and the Thin Feature; the draft is shared too (each side drafted away from the profile) unless **Second side drafted on its own** is ticked (see Draft). Mid Plane, Two sides and Through All – Both already reach both ways and do not offer it. {idx:second side (extrude)}
@@ -1009,7 +1011,7 @@ Patterns and mirrors copy features or bodies. Any feature that changes the bodie
 |---|---|
 | **Linear Pattern** | Along one or two directions (X, Y, Z or any reference axis) |
 | **Circular Pattern** | Round an axis (X, Y, Z or any reference axis) |
-| **Mirror** | About a plane or flat face |
+| **Mirror** | Bodies, features, sketches or reference geometry, about a plane or flat face |
 | **Sketch Driven Pattern** | At every point (or circle centre) of a sketch |
 | **Curve Driven Pattern** | Along a sketch, 3D sketch or helix, spaced evenly to the end or at a set distance; moved, or turned to follow the curve |
 | **Table Driven Pattern** | A copy for each row of a table: **x, y** from the feature along a plane's directions (the feature's own sketch plane when none is chosen) and optionally an **angle** turning the copy about the plane's normal through the feature. Rows are separated by `;` or new lines, cells by commas, tabs or spaces, so a table pasted from a spreadsheet works (a header row is skipped); cells can be sums or use variables |
@@ -1025,7 +1027,16 @@ Bodies patterned or mirrored are called after the body they copy, numbered on fr
 
 **Instances to Skip** (Linear and Circular) {idx:pattern, skip instances}: instance numbers to leave out, separated by commas: 1 is the feature, 2 the first copy, -2 the first copy the other way (symmetric). With a second direction or rings, row.column: 3.2 is the third along the first direction (or round) in the second row (or ring).
 
-**What to copy.** Choose the **Feature**, and add any number of **More features**: each is copied the same way. In a Linear, Circular, Sketch Driven or Curve Driven Pattern, **Clicking the model picks** either **Faces**, where each face brings the feature that made it (click a hole's wall to copy the hole), or **Bodies**, which are copied whole to every place as new bodies. Mirror takes bodies too (tick them, or click them on the model). Fill Pattern copies features only. {idx:pattern, of bodies}{idx:pattern, of faces}
+**What to copy.** Choose the **Feature**, and add any number of **More features**: each is copied the same way, in the order they are in the tree. In a Linear, Circular, Sketch Driven or Curve Driven Pattern, **Clicking the model picks** either **Faces**, where each face brings the feature that made it (click a hole's wall to copy the hole), or **Bodies**, which are copied whole to every place as new bodies. Fill Pattern copies features only. A copied fillet, chamfer or other feature that picks edges or faces finds them only where its copy is: if they are not there, the copy says so, and it never rounds an edge of the original that merely looks the same. {idx:pattern, of bodies}{idx:pattern, of faces}
+
+**Mirror** {idx:Mirror, bodies}{idx:Mirror, sketches}{idx:Mirror, reference geometry}. **Mirror about** is a plane or a flat face you click, in the view or the tree (a plane or flat face selected before you start is used; otherwise the first click picks it; **Pick Another Plane or Face** picks again). **Mirror** chooses what is copied:
+
+- **Bodies** (the default when nothing is selected; with one solid body it is ticked for you): each body as it is at the mirror, copied whole to the other side as a new body, or, with **Merge each copy with its body**, joined to it as one body. Because the bodies are copied as they are there, a feature you add later above the mirror (drag the rollback bar above it, add a fillet or a cut, drag the bar back down) comes across to the copies too.
+- **Features**: the features made again on the other side, on whatever body is there (the way a pattern copies them). Click faces on the model, or add features from the list.
+- **Sketches**: each sketch mirrored as a sketch of its own, shown under the mirror in the tree, that features after it can use (an extrusion of it goes the mirrored way). It follows its sketch: edit that one, not the copy. Text in it reads the right way round.
+- **Reference geometry**: each plane, axis or point mirrored as one of its own, under the mirror in the tree, following the one it came from.
+
+Click sketches, planes, axes and points in the tree to add them to the list, or take them off. Deleting the mirror deletes its mirrored sketches and references.
 
 **Feature folders.** Right-click a feature ▸ **Add to New Folder…** (or **Move to** a folder already there, or **Remove from Folder**) to group features in the tree; a folder sits where its first feature is, with its features under it. Right-click a folder to rename it, delete it (its features stay), or make a **Linear** or **Circular Pattern of the Folder**. A pattern's **More features** list takes folders too: it copies whatever is in the folder each time it rebuilds, so a feature added to the folder later is copied as well. {idx:folder, features}{idx:pattern, of a folder}
 
@@ -1163,7 +1174,7 @@ The **Render** tab {idx:Render tab} has the rendering tools: **Render**, **Quick
 
 **Realistic View** {idx:realistic view} shows the part in the view as it renders: every face physically based (metals reflect, glass is clear, textures and gratings as they are), lit by the render scene. Click it again to go back to the normal shaded view. **Lighting** sets the **scene** {idx:render scenes} (below), the exposure, the floor's shadow and how far a photographed place is turned, for renders and the realistic view; it is kept with the part. **Quick Render** renders the view at its size in one pass.
 
-**Render** makes a photorealistic picture of the view as it is now {idx:render}{idx:photorealistic}: choose the size (as the view, or up to 3840 × 2160), the **Quality** (Draft: one pass; Good: 16 passes, Best: 64, each with the view and the light moved a little and the passes averaged, for smooth edges and soft shadows), the **Scene**, a soft **shadow on the floor** and the exposure, and a **look** for each body: polished, brushed or cast metal, gloss paint, powder coat, glossy or matte plastic, rubber or glass, or **From the material** (aluminium and stainless brushed, steel cast, brass and copper polished, ABS glossy, PLA and nylon matte). Bodies keep their colours, and their looks are kept with them; faces and bodies with an appearance render with it (its texture, finish and holes). **Save PNG…** writes the picture. The settings are kept with the part.
+**Render** makes a photorealistic picture of the view as it is now {idx:render}{idx:photorealistic}: choose the size (as the view, or up to 3840 × 2160), the **Quality** (Draft: one pass; Good: 16 passes, Best: 64, each with the view and the light moved a little and the passes averaged, for smooth edges and soft shadows), the **Scene**, a soft **shadow on the floor** and the exposure, and a **look** for each body: polished, brushed or cast metal, gloss paint, powder coat, glossy or matte plastic, rubber or glass, or **From the material** (aluminium and stainless brushed, steel cast, brass and copper polished, ABS glossy, PLA, nylon and PTFE matte). Bodies keep their colours, and their looks are kept with them; faces and bodies with an appearance render with it (its texture, finish and holes). **Save PNG…** writes the picture. The settings are kept with the part.
 
 The **scenes** light the part, show in its reflections and sit behind it:
 
@@ -1534,7 +1545,7 @@ The **Sheet Metal** tab holds the sheet metal features. Sheet metal bodies are l
 |---|---|
 | Making a sheet | Base Flange, Sheet Metal Extrude, Lofted Bend, Transition / Reducer, Convert to Sheet Metal |
 | Flanges and bends | Edge Flange, Miter Flange, Hem, Sketched Bend, Jog |
-| Forms and details | Cross Break, Tab and Slot, Forming Tools, Gusset |
+| Forms and details | Cross Break, Tab, Tab and Slot, Forming Tools, Gusset |
 | Corners | Corner Relief, Closed Corner |
 | Flat | Unbend, Bend, Flatten |
 | Checking and output | Sheet Metal Check, Export DXF, Export All DXF, Nest Flat Patterns, DXF Settings |
@@ -1630,6 +1641,12 @@ One sketch line on a face makes two opposite bends that step the sheet over by a
 ## Cross Break
 
 Click flat faces to mark an X of shallow stiffening folds. It shows in Flatten, in the DXF (on the Forming marks layer, with a note) and in flat pattern drawings. {idx:Cross Break}
+
+## Tab
+
+**Sheet Metal ▸ Tab** adds sheet to a sheet metal part in the plane of one of its flat faces: pick a sketch with a closed outline drawn on the top or bottom face of a flat part, touching or overlapping that face. The outline is added at the sheet's thickness, and it is in the flat pattern and DXF. Use it to bring a leg down past where it was cut short, or to add an ear or lug at an edge. {idx:Tab (sheet metal)}
+
+A tab may run out across a bend's line where that bend has been cut away: it stays flat, and the rest of the bend still folds (a bend along part of an edge, made with segmented tooling). Leave a **relief** between the tab and the rest of the bend (half the thickness wide or more, running past the start of the bend): without one the material either side of the bend stays joined and the part can't be folded. A tab that would lie over a bend, or over the flat beyond it, is refused: cut that part away first.
 
 ## Tab and Slot
 
@@ -2257,7 +2274,7 @@ Changing the projection (Change Template or Sheet Properties) lays the views out
 | **Projected View** | A view aligned with its parent |
 | **Flat Pattern** | A sheet metal body unfolded (see below) |
 | **Section View** | Horizontal, vertical or **At an angle** (degrees from horizontal, counter-clockwise) cutting line, hatched cut faces, A-A labels and arrows, flip; an angled section looks square to its line and can be placed anywhere |
-| **Detail View** | A circle with a letter, 2:1 by default |
+| **Detail View** | A circle with a letter, 2:1 by default. It starts with its parent view's display style; click it to show hidden lines (Hidden lines visible), tangent edges or cosmetic threads in it |
 | **Auxiliary View** | Looks square at an inclined edge, so it shows its true shape |
 | **Break Lines** | Leaves out the middle of a long part between two break lines; dimensions across the break keep the true length. Right-click the view ▸ Remove Break Lines puts it back |
 | **Crop View** | Shows only the area you draw round |
@@ -2296,7 +2313,7 @@ A flat pattern view shows a sheet metal body unfolded with its outline and holes
 
 | Command | How |
 |---|---|
-| **Dimension** | Click a line for its length, a circle for its diameter (an arc: radius), two points, lines or circles for the distance between them (two lines at an angle: the angle), then click where the text goes. Horizontal, vertical or aligned depends on where you place it. Prefix, suffix, tolerance and override text can be set; a diameter can be a **Leader only** (one arrow onto the circle) instead of a line across it, and a radius a **Leader only** onto the arc instead of a line from its centre (for a big radius whose centre is far off the view). |
+| **Dimension** | Click a line for its length, a circle for its diameter (an arc: radius), two points, lines or circles for the distance between them (two lines at an angle: the angle), then click where the text goes. Horizontal, vertical or aligned depends on where you place it. Prefix, suffix, tolerance and override text can be set; a diameter can be a **Leader only** (one arrow onto the circle) instead of a line across it, and a radius a **Leader only** onto the arc instead of a line from its centre (for a big radius whose centre is far off the view). **Centre the text between the extension lines**, in the left pane while the tool is on (for the dimensions placed then) or when a dimension is clicked: the text sits midway and stays there when the dimension line is dragged; turned off, it can be dragged to the side again. {idx:centre dimension text} |
 | **Auto Dimension** | Dimensions the selected views, or every view on the sheet (see below) |
 | **Check Drawing** | Lists what the drawing still lacks (see below) |
 | **Note** | Click on the sheet; click an edge first to add a leader |
@@ -2806,6 +2823,7 @@ Run `python serve.py` and open http://localhost:8765/ in a browser. In that mode
 | ABS Plastic | 1.04 |
 | PLA Plastic | 1.24 |
 | Nylon 6/6 | 1.14 |
+| PTFE | 2.20 |
 
 A body or part with no material uses 1.00 g/cm³ for mass calculations.
 
@@ -2813,6 +2831,7 @@ A body or part with no material uses 1.00 g/cm³ for mass calculations.
 
 | Date | Software version | Changes |
 |---|---|---|
+| 2026-12-16 | 0.21.13-beta | Mirror: bodies, features, sketches or reference geometry, about a plane or face you click. Section View from any face or plane you click. Sheet Metal Tab. Projected sketch geometry stays linked when trimmed. Up To Surface reports a profile passing beside a curved face. Drawings: centred dimension text, angle text along its arc, hidden lines in detail views. Sketch relations to reference axes and points. PTFE in the materials. |
 | 2026-12-08 | 0.21.12-beta | Layout sketches in assemblies. Sheet metal: stock sheets and cost, Break Corner, Mid-Surface, Rip, Relief Patch, closed 3-bend corners, miter flange corners mitred through every fold. Extrude Up To Surface on curved faces. The first dimension scales the sketch. Set as Front. Section View cut faces in each part's colour, hatched by material. |
 | 2026-12-02 | 0.21.11-beta | A component's own Front, Top and Right Planes and Origin in assemblies, for mates; Mate to Origin. Each tool's last settings remembered. Edge flanges added one at a time meet at closed, mitred or overlapped corners. |
 | 2026-11-29 | 0.21.10-beta | New Part made in place in an assembly. Mouse-only navigation and 3D mouse support. Z up followed by assemblies' explode and pattern directions, and taken from the first part. A mate's value takes every key typed. A geometry kernel that can't start for want of memory starts again on one thread. |

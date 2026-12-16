@@ -788,6 +788,7 @@ export class DrawingEditor {
     // a click on a view opens its properties (orientation, rotation, scale, display) next to the sheet
     if (view && !e.ctrlKey && !e.shiftKey && this.tool?.view !== view.id) { this.tool = { kind: 'viewprops', view: view.id }; this.app.ui.showLeft('pm'); }
     if (ann && this.tool?.kind === 'viewprops') this.cancelTool(false);
+    if (ann?.type === 'dim' && !e.ctrlKey && !e.shiftKey) this.app.ui.showLeft('pm'); // (its options: Centre the text)
     if (e.ctrlKey || e.shiftKey) { if (this.selected.has(id)) this.selected.delete(id); else this.selected.add(id); }
     else if (!this.selected.has(id)) { this.selected.clear(); this.selected.add(id); }
     $('#dw-svg').setPointerCapture(e.pointerId);
@@ -1338,7 +1339,8 @@ export class DrawingEditor {
       if (!t.c) { t.c = X.toView(P); this.toolHint(); return; }
       if (!t.r) { t.r = Math.max(1 / X.s, len2(sub2(P, X.toSheet(t.c))) / X.s); this.toolHint(); return; }
       const letter = D.nextLetter(this.doc);
-      const v = { id: D.newId(this.doc, 'v'), name: `Detail View ${letter}`, type: 'detail', parent: p.id, model: p.model, sheet: p.sheet, x: P[0], y: P[1], scale: null, detail: { c: t.c, r: t.r, letter } };
+      const v = { id: D.newId(this.doc, 'v'), name: `Detail View ${letter}`, type: 'detail', parent: p.id, model: p.model, sheet: p.sheet, x: P[0], y: P[1], scale: null, detail: { c: t.c, r: t.r, letter },
+        style: p.style || 'hlr', tangent: p.tangent !== false, threads: p.threads !== false }; // (shown as its parent is, to start with)
       const k = D.viewScale(this.doc, p) * 2;
       v.scale = scaleOf(k);
       this.doc.views.push(v);
@@ -2082,6 +2084,7 @@ export class DrawingEditor {
       }
     }
     if (a.kind === 'linear' && D.dimValue(this.doc, a) < 1e-9) return null;
+    if (this.app.ui.prefs?.dimCentre && D.canCentreDim(a)) a.centre = true; // (the Dimension tool's "Centre the text")
     return a;
   }
 
@@ -2620,11 +2623,35 @@ export class DrawingEditor {
     }
   }
 
+  // The left pane for dimensions clicked on the sheet: centre their text, edit their text.
+  dimPM(root, dims) {
+    root.appendChild(el('div', { class: 'pm-head' }, `<span class="ti">${icon('smartdim')}</span><span>${dims.length > 1 ? `${dims.length} Dimensions` : 'Dimension'}</span>`));
+    const g = el('div', { class: 'pm-group' });
+    g.appendChild(el('div', { class: 'pm-gt' }, 'Text'));
+    const b = el('div', { class: 'pm-gb' });
+    g.appendChild(b);
+    root.appendChild(g);
+    const lin = dims.filter((a) => D.canCentreDim(a));
+    if (lin.length) {
+      const on = lin.every((a) => a.centre);
+      const cb = el('label', { 'data-dim-centre': '' }, `<input type="checkbox" ${on ? 'checked' : ''}> Centre the text between the extension lines`);
+      cb.querySelector('input').onchange = (ev) => { for (const a of lin) D.setDimCentre(this.doc, a, ev.target.checked); this.changed(); };
+      b.appendChild(cb);
+      b.appendChild(el('div', { class: 'pm-hint' }, 'Centred text stays midway when the dimension line is dragged; drag it off to the side after turning this off.'));
+    } else b.appendChild(el('div', { class: 'pm-hint' }, 'Angle dimensions are always centred on their arc; diameters and radii go where the text is dragged.'));
+    if (dims.length === 1) b.appendChild(el('button', { class: 'pm-btn', onclick: () => this.editAnn(dims[0]) }, 'Prefix, Suffix, Tolerance…'));
+  }
+
   renderPM() {
     const root = $('#pm');
     root.innerHTML = '';
     const t = this.tool;
-    if (!t) { root.appendChild(el('div', { class: 'pm-msg' }, 'Pick a drawing command (View Layout or Annotation tab) or double-click a view to edit it.')); return; }
+    if (!t) {
+      const dims = this.doc.anns.filter((a) => a.type === 'dim' && this.selected.has(a.id));
+      if (dims.length) { this.dimPM(root, dims); return; }
+      root.appendChild(el('div', { class: 'pm-msg' }, 'Pick a drawing command (View Layout or Annotation tab) or double-click a view to edit it.'));
+      return;
+    }
     const titles = { model: t.orient === 'flat' ? ['smFlatten', 'Flat Pattern'] : ['modelView', 'Model View'], std3: ['std3View', 'Standard Views'], projected: ['projView', 'Projected View'], section: ['sectionView', 'Section View'], detail: ['detailView', 'Detail View'], dim: ['smartdim', 'Dimension'], note: ['note', 'Note'], cmark: ['centerMark', 'Center Mark'], cline: ['centerline', 'Centerline'], viewprops: ['modelView', 'Drawing View'],
       skLine: ['line', 'Sketch Line'], skRect: ['rect', 'Sketch Rectangle'], skCircle: ['circle', 'Sketch Circle'], skArc: ['arc3', 'Sketch Arc'],
       callout: ['holeCallout', 'Hole Callout'], balloon: ['balloon', 'Balloon'], baseline: ['baselineDim', 'Baseline Dimension'], ordinate: ['ordinateDim', 'Ordinate Dimension'], chamferDim: ['chamferDim', 'Chamfer Dimension'], datum: ['datum', 'Datum Feature'], fcf: ['gdt', 'Geometric Tolerance'], sfin: ['surfFinish', 'Surface Finish'], weld: ['weld', 'Weld Symbol'], aux: ['auxView', 'Auxiliary View'], break: ['breakView', 'Break Lines'], crop: ['cropView', 'Crop View'] };
@@ -2778,7 +2805,8 @@ export class DrawingEditor {
         }
         if (fg) fl.appendChild(el('div', { class: 'pm-hint' }, `Flat size ${D.fmtNum(fg.size[0], this.doc)} × ${D.fmtNum(fg.size[1], this.doc)} mm, thickness ${D.fmtNum(fg.t, this.doc)} mm, K-factor ${D.fmtNum(fg.K, this.doc)}, bend radius ${D.fmtNum(fg.R, this.doc)} mm${fg.cut ? `, cut length ${D.fmtNum(fg.cut.length, this.doc)} mm (${fg.cut.loops} pierces)` : ''}. Seen from the ${fg.flip ? 'bottom' : 'top'} face (part: Body Properties ▸ Flat pattern seen from).${fg.stale ? ` The flat pattern no longer matches the part (${esc(fg.stale)} changed it).` : ''}`));
       }
-      if (v.type !== 'detail' && v.type !== 'flat') {
+      if (v.type !== 'flat') {
+        // (a detail view: its own style, tangent edges and threads, drawn from its parent's lines)
         const d = group('Display');
         row(d, 'Style', select([['hlr', 'Hidden lines removed'], ['hlv', 'Hidden lines visible'], ['wire', 'Wireframe']], v.style || 'hlr', (s) => { v.style = s; this.changed(); }));
         const tg = el('label', {}, `<input type="checkbox" ${v.tangent !== false ? 'checked' : ''}> Tangent edges`);
@@ -2789,16 +2817,17 @@ export class DrawingEditor {
         d.appendChild(th);
         // (an assembly with exploded views: show this view exploded)
         const md = this.doc.models.find((x) => x.id === v.model)?.doc;
-        if (md?.kind === 'assembly' && v.type !== 'section') {
+        if (md?.kind === 'assembly' && v.type !== 'section' && v.type !== 'detail') {
           if (md.positions?.length) row(d, 'Alternate position', select([['', 'None'], ...md.positions.map((x) => [x.id, x.name])], v.altPos || '', (s) => { if (s) v.altPos = s; else delete v.altPos; this.changed(); this.updateGeometry(); }));
           else d.appendChild(el('div', { class: 'pm-hint' }, 'Positions kept in the assembly (Assembly ▸ Positions) can be shown here as alternate positions, in phantom lines.'));
         }
         // (and a multi-body part with exploded views of its bodies)
-        if (md && md.explodes?.length && (v.type === 'model' || v.explode)) {
+        if (v.type === 'detail') { /* (exploded and hidden-line method: its parent view's) */ }
+        else if (md && md.explodes?.length && (v.type === 'model' || v.explode)) {
           row(d, 'Exploded', select([['', 'Not exploded'], ...md.explodes.map((x) => [x.id, x.name])], v.explode || '', (s) => { (this.pendingCentre ||= new Map()).set(v.id, this.viewCentre(v)); if (s) v.explode = s; else delete v.explode; this.changed(); this.updateGeometry(); }));
         } else if (md?.kind === 'assembly' && v.type === 'model') d.appendChild(el('div', { class: 'pm-hint' }, 'Exploded views made in the assembly (Exploded View) can be shown here.'));
         // (an assembly: how its hidden lines are worked out — exactly, or quickly from the display meshes)
-        if (this.modelDoc(v.model)?.kind === 'assembly' && v.type !== 'section') {
+        if (this.modelDoc(v.model)?.kind === 'assembly' && v.type !== 'section' && v.type !== 'detail') {
           row(d, 'Hidden lines', select([['auto', 'Automatic (fast for big assemblies)'], ['exact', 'Exact'], ['fast', 'Fast (from the display meshes)']], v.hlr || 'auto', (s) => { v.hlr = s === 'auto' ? undefined : s; this.changed(); }));
           const fg = this.geos.get(v.id);
           if (fg?.fast) d.appendChild(el('div', { class: 'pm-hint' }, `Drawn fast: lines are as exact as the 3D view's, and where they turn hidden to about ${D.fmtNum(fg.fast.cell * 2, this.doc)} mm.`));
@@ -2846,6 +2875,17 @@ export class DrawingEditor {
         grid.appendChild(b);
       }
       c.appendChild(grid);
+    }
+    if (t.kind === 'dim') {
+      const o = group('Text');
+      const sel = this.doc.anns.filter((a) => D.canCentreDim(a) && this.selected.has(a.id));
+      const cb = el('label', { 'data-dim-centre': '' }, `<input type="checkbox" ${this.app.ui.prefs?.dimCentre ? 'checked' : ''}> Centre the text between the extension lines`);
+      cb.querySelector('input').onchange = (ev) => {
+        const ui = this.app.ui; ui.prefs.dimCentre = ev.target.checked; ui.savePrefs?.();
+        if (sel.length) { for (const a of sel) D.setDimCentre(this.doc, a, ev.target.checked); this.changed(); } else this.render();
+      };
+      o.appendChild(cb);
+      o.appendChild(el('div', { class: 'pm-hint' }, `For the dimensions you place now${sel.length ? ` and the ${sel.length} selected` : ''}: the text stays midway when the dimension line is dragged.`));
     }
     const g = group('How');
     g.appendChild(el('div', { class: 'pm-hint' }, { balloon: 'Click a part in a view, then where the balloon goes. Its number is the part\'s item in the bill of materials (asked for when the part can\'t be told).', callout: 'Click a hole in a view: the callout gives its size and depth (counterbore, countersink, thread) from the Hole feature, and how many of the same holes the view shows.', baseline: 'Click the base edge or point first, then each point or edge to dimension from it; the dimensions stack one above the other.', ordinate: 'Click the origin, then where the values line up, then the points to dimension.', chamferDim: 'Click the chamfer edge and an edge next to it, then place the text (distance × angle).', datum: 'A datum letter in a box, with a triangle on the feature.', fcf: 'A feature control frame: characteristic, tolerance (Ø zone, material condition) and datums.', sfin: 'A surface finish symbol with its roughness.', weld: 'A weld symbol on a reference line with an arrow to the joint.', aux: 'A view looking square at an inclined edge (shows its true shape).', break: 'Leaves out the middle of a long part; dimensions across it keep the true length.', crop: 'Shows only the area you draw round.', dim: 'Click a line for its length, a circle for its diameter (an arc: radius), two points, lines or circles for the distance between them (two lines at an angle: the angle), then click where the text goes.', note: 'Click on the sheet for a note; click an edge first to add a leader.', cmark: 'Click circles or arcs.', cline: 'Click two lines (or two points); the centerline runs between them.' }[t.kind] || ''));
