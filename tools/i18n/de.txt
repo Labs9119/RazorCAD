@@ -1063,3 +1063,9 @@
 1063|Teilematerial
 1064|Die breite Seite steht senkrecht (in einer Skizze auf einer senkrechten Ebene liegt sie in dieser Ebene). Das Profil um 90° zu drehen dreht sie, zum Beispiel für Wandständer.
 1065|Holzbau
+1066|Weitere Optionen
+1067|Geändert:
+1068|Material und Darstellung
+1069|Länge und Versatz
+1070|Lasche
+1071|Als Vorderansicht festlegen

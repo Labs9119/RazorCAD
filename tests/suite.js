@@ -459,6 +459,129 @@ const UI = {
     return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: `chain from a view corner, square, moves with the view; rectangle, circle, arc; restyled; turned view ${(rr.x1 - rr.x0).toFixed(1)} wide (box ${boxW.toFixed(1)})` };
   },
 
+  // Collect Files for a part: the part, its drawings (one open in a tab, one only in its folder) pointed at the copy,
+  // and each drawing as a PDF, into one folder; the open part and drawing left as they were
+  async 'collect-files-part-drawings-pdfs'() {
+    const a = window.app, S = await import('/js/sketchmodel.js'), { platform } = await import('/js/platform.js');
+    if (a.mode === 'drawing') { await a.newDocument?.(); closeModals(); }
+    const doc = M.newDoc(); doc.name = 'Block';
+    const s = M.createFeature(doc, 'sketch', { plane: { ref: 'front' } });
+    const P4 = [[0, 0], [50, 0], [50, 30], [0, 30]].map((q) => S.addPoint(s, ...q)); P4.forEach((id, i) => S.addLine(s, id, P4[(i + 1) % 4]));
+    doc.features.push(s, M.createFeature(doc, 'extrude', { sketch: s.id, depth: 10 }));
+    await a.setDoc(doc); await until(() => !a.kernel.pending && a.result?.bodies?.length, 60000, 100);
+    const src = 'C:/src/Block.rcad';
+    a.filePath = src;
+    const partTab = a.tabIndex;
+    const keepSetup = a.ui.newDrawingSetup;
+    a.ui.newDrawingSetup = async () => ({ template: BUILTIN_TEMPLATES.find((t) => t.id === 'builtin:A3L'), name: 'Block', props: {}, sheet: null, autoDim: false });
+    try { await a.newDrawing(true); } finally { a.ui.newDrawingSetup = keepSetup; }
+    const ed = a.drawing;
+    if (!ed) return { ok: false, detail: 'no drawing' };
+    await until(() => ed.doc.views.length && ed.doc.views.every((v) => (ed.geos.get(v.id)?.edges?.length || 0) > 0), 60000, 250);
+    ed.doc.models.forEach((m) => { m.path = src; });
+    // (a second drawing of it, saved in its folder only: as Where Used finds it)
+    const onDisk = JSON.parse(JSON.stringify(ed.doc)); onDisk.name = 'Block sheet 2';
+    const openDoc = JSON.stringify(ed.doc), refPDF = (await ed.pdfBytes()).length; // (the open drawing's own PDF)
+    await a.activateTab(partTab); await wait(200);
+    const files = [], keep = { saveInto: platform.saveInto, whereUsed: platform.whereUsed, readText: platform.readText };
+    platform.saveInto = async (folder, name, bytes) => { files.push({ name, bytes }); return `${folder}/${name}`; };
+    platform.whereUsed = async (p) => (p === src ? [{ name: 'Block sheet 2.rdrw', path: 'C:/src/Block sheet 2.rdrw' }, { name: 'Frame.rasm', path: 'C:/src/Frame.rasm' }] : []);
+    platform.readText = async (p) => (p === 'C:/src/Block sheet 2.rdrw' ? JSON.stringify(onDisk) : null);
+    let out;
+    try { out = await a.collectFiles({ prefix: 'J1-', suffix: '', folder: 'C:/pack', drawings: true, pdfs: true }); } finally { Object.assign(platform, keep); }
+    const bad = [], names = files.map((f) => f.name).sort();
+    const want = ['J1-Block sheet 2.pdf', 'J1-Block sheet 2.rdrw', 'J1-Block.pdf', 'J1-Block.rcad', 'J1-Block.rdrw'];
+    if (!out || names.join('|') !== want.join('|')) bad.push('files: ' + names.join(', '));
+    for (const f of files.filter((x) => x.name.endsWith('.rdrw'))) {
+      const d = JSON.parse(new TextDecoder().decode(f.bytes));
+      if (!d.models.length || !d.models.every((m) => m.path === 'C:/pack/J1-Block.rcad' && m.doc?.name === 'J1-Block')) bad.push(`${f.name} uses ${d.models.map((m) => m.path).join(', ')}`);
+    }
+    for (const f of files.filter((x) => x.name.endsWith('.pdf'))) {
+      const t = new TextDecoder('latin1').decode(f.bytes);
+      if (!t.startsWith('%PDF') || Math.abs(f.bytes.length - refPDF) > refPDF * 0.02) bad.push(`${f.name}: ${f.bytes.length} bytes (the open drawing's PDF ${refPDF}), starts ${JSON.stringify(t.slice(0, 5))}`);
+    }
+    if (a.filePath !== src || a.doc.name !== 'Block') bad.push(`the open part changed: ${a.filePath}, ${a.doc.name}`);
+    // the dialog: the folder chosen in it, every file listed with its name now and its new name (the text before /
+    // after, or a name typed for one file), a clash of names stops it
+    const files2 = [], keep2 = { saveInto: platform.saveInto, whereUsed: platform.whereUsed, readText: platform.readText, pickFolder: platform.pickFolder, namesIn: platform.namesIn };
+    platform.saveInto = async (folder, name, bytes) => { files2.push(name); return `${folder}/${name}`; };
+    platform.whereUsed = async (p) => (p === src ? [{ name: 'Block sheet 2.rdrw', path: 'C:/src/Block sheet 2.rdrw' }] : []);
+    platform.readText = async (p) => (p === 'C:/src/Block sheet 2.rdrw' ? JSON.stringify(onDisk) : null);
+    let there = [];
+    platform.pickFolder = async () => 'C:/job';
+    platform.namesIn = async (folder, names) => names.filter((n) => there.includes(n));
+    try {
+      const run = a.collectFiles();
+      const dlg = await until(() => document.querySelector('.collect-files'), 20000, 50);
+      if (!dlg) bad.push('no Collect Files dialog');
+      else {
+        const q = (sel) => dlg.querySelector(sel), btn = dlg.closest('.modal').querySelector('.modal-f button.primary');
+        const typeIn = (inp, v) => { inp.value = v; inp.dispatchEvent(new Event('input')); };
+        const rows = () => [...dlg.querySelectorAll('.cf-list tbody tr')].map((tr) => [tr.children[1].textContent.replace(' (open)', ''), tr.querySelector('.cf-new').value]);
+        if (!btn.disabled) bad.push('Collect could be pressed before a folder was chosen');
+        q('.cf-dr').checked = true; q('.cf-dr').onchange(); q('.cf-pdf').checked = true; q('.cf-pdf').onchange();
+        q('.cf-browse').onclick(); await wait(50);
+        if (!q('.cf-folder').value) bad.push('the folder was not shown');
+        typeIn(q('.cf-prefix'), 'J2-'); typeIn(q('.cf-suffix'), ' rev A');
+        const r1 = rows();
+        if (r1.length !== 3 || !r1.every(([now, nw]) => nw === `J2-${now.replace(/\.\w+$/, '')} rev A`)) bad.push('rows: ' + JSON.stringify(r1));
+        const inputs = dlg.querySelectorAll('.cf-new');
+        typeIn(inputs[0], 'Bracket 12');
+        typeIn(inputs[2], 'Bracket 12'); // (a drawing of that name is another file type: no clash)
+        const free = () => until(() => !btn.disabled, 3000, 20); // (the folder is looked through after each change)
+        if (!(await free())) bad.push('a drawing named as the part was taken as a clash');
+        typeIn(inputs[1], 'Bracket 12');
+        if (!btn.disabled) bad.push('two drawings of the same name could be collected');
+        typeIn(inputs[1], '');
+        if (!(await free())) bad.push('clearing the name did not go back to the automatic one');
+        // files already in the folder: named, and the button says it replaces them; the part's own file never
+        const say = () => q('.cf-msg').textContent;
+        there = ['Bracket 12.rcad'];
+        typeIn(q('.cf-suffix'), ' rev B'); await free();
+        if (!/Already in .*Bracket 12\.rcad/.test(say()) || !/^Replace 1/.test(btn.textContent)) bad.push(`a file already there: "${say()}", button "${btn.textContent}"`);
+        there = [];
+        const path0 = a.filePath; a.filePath = 'C:\\job\\Bracket 12.rcad';
+        typeIn(q('.cf-suffix'), ' rev C'); await until(() => /Bracket 12\.rcad: the file/.test(say()), 3000, 20);
+        if (!btn.disabled) bad.push('it could write over the file being copied');
+        a.filePath = path0;
+        typeIn(q('.cf-suffix'), ' rev A');
+        if (!(await free())) bad.push('not free again: ' + say());
+        btn.click();
+      }
+      const out2 = await run;
+      const want2 = ['Bracket 12.rcad', 'J2-Block rev A.rdrw', 'J2-Block rev A.pdf', 'Bracket 12.rdrw', 'Bracket 12.pdf'].sort();
+      if (!out2 || files2.slice().sort().join('|') !== want2.join('|')) bad.push('dialog files: ' + files2.join(', '));
+    } finally { Object.assign(platform, keep2); }
+    if (JSON.stringify(ed.doc) !== openDoc) bad.push('the open drawing changed');
+    // without the dialog: files there are an error unless told to replace them, the source always
+    {
+      const wrote = [], keep3 = { saveInto: platform.saveInto, namesIn: platform.namesIn };
+      platform.saveInto = async (folder, name) => { wrote.push(name); return `${folder}/${name}`; };
+      platform.namesIn = async (folder, names) => names;
+      const tryIt = async (o) => { try { await a.collectFiles(o); return ''; } catch (e) { return e.message; } };
+      try {
+        const e1 = await tryIt({ folder: 'C:/pack' }), n1 = wrote.length, e2 = await tryIt({ folder: 'C:/pack', replace: true }), n2 = wrote.length;
+        const e3 = await tryIt({ folder: src.replace(/[\\/][^\\/]*$/, ''), replace: true });
+        if (!/Already in the folder: Block\.rcad/.test(e1) || n1 !== 0) bad.push(`files there: "${e1}", ${n1} written`);
+        if (e2 || n2 !== 1) bad.push(`told to replace: "${e2}", ${n2} written`);
+        if (!/write over the files being copied/.test(e3) || wrote.length !== n2) bad.push(`onto the source: "${e3}"`);
+      } finally { Object.assign(platform, keep3); }
+    }
+    // Bodies to Parts links: to the copies of what is copied too, left out of a master's copy otherwise
+    {
+      const { relinkCopy } = await import('/js/collect.js');
+      const master = () => { const d = M.newDoc(); d.features.push(M.createFeature(d, 'bodiesToParts', { links: [{ id: 'l1', path: 'C:\\job\\F-01.rcad', rel: 'F-01.rcad' }, { id: 'l2', path: 'C:\\old\\F-02.rcad', rel: 'F-02.rcad' }], assembly: { path: 'C:\\job\\F.rasm', rel: 'F.rasm' } })); return d; };
+      const m1 = master(), n1 = relinkCopy(m1, 'C:\\job\\F.rcad', [], 'C:\\pack'), b1 = m1.features.at(-1);
+      if (n1 !== 3 || b1.links.length || b1.assembly) bad.push(`a master copied alone: ${n1} links left out, ${JSON.stringify(b1.links)}`);
+      const m2 = master(), n2 = relinkCopy(m2, 'C:\\job\\F.rcad', [{ from: 'C:\\job\\F-02.rcad', to: 'C:\\pack\\X-02.rcad' }, { from: 'c:/job/F.rasm', to: 'C:\\pack\\X.rasm' }], 'C:\\pack'), b2 = m2.features.at(-1);
+      if (n2 !== 1 || b2.links.length !== 1 || b2.links[0].path !== 'C:\\pack\\X-02.rcad' || b2.links[0].rel !== 'X-02.rcad' || b2.assembly?.rel !== 'X.rasm') bad.push(`a master copied with a part: ${n2}, ${JSON.stringify(b2)}`);
+      const p = M.newDoc(); p.features.push(M.createFeature(p, 'masterImport', { master: { path: 'C:\\job\\F.rcad', rel: 'F.rcad', link: 'l1' } }));
+      const p1 = JSON.parse(JSON.stringify(p)); relinkCopy(p1, 'C:\\job\\F-01.rcad', [], 'C:\\pack'); relinkCopy(p, 'C:\\job\\F-01.rcad', [{ from: 'C:\\job\\F.rcad', to: 'C:\\pack\\X.rcad' }], 'C:\\pack');
+      if (p1.features.at(-1).master.path !== 'C:\\job\\F.rcad' || p1.features.at(-1).master.rel || p.features.at(-1).master.path !== 'C:\\pack\\X.rcad') bad.push('a linked part: ' + JSON.stringify([p1.features.at(-1).master, p.features.at(-1).master]));
+    }
+    return bad.length ? { ok: false, detail: bad.join('; ') } : { ok: true, detail: `${names.join(', ')}: the drawings use the copied part, the PDFs drawn; the open part and drawing left as they were` };
+  },
+
   // drawing: a detail view shows hidden lines (its Display options, starting as its parent's), and dimension text
   // centred between the extension lines from the left pane (the Dimension tool's option and a clicked dimension's)
   async 'drawing-detail-hidden-centre-dims'() {
@@ -1745,7 +1868,7 @@ const UI = {
     if(mats.join()!=='Copper,,Copper')bad.push(`materials ${mats.join()}`);
     a.selectBody(b2,{ctrlKey:false});a.selectBody(b1,{ctrlKey:true});if(ids()!==[b2,b1].join())bad.push(`the tree's Ctrl+click: ${ids()}`);
     // a right-click anywhere in the view (empty space, or on a body not selected): the selection's menu
-    const menuAt=(x,y)=>{let got=null;const keep=a.ui.showContext;a.ui.showContext=(cx,cy,items)=>{got=items.filter((i)=>i&&i!=='sep').map((i)=>i.label);};try{const q=vp.project(new Vector3(x,y,120));a.viewportMenu({clientX:r.left+q.x,clientY:r.top+q.y,button:2,shiftKey:false,ctrlKey:false,preventDefault(){}});}finally{a.ui.showContext=keep;}return got||[];};
+    const menuAt=(x,y)=>{let got=null;const keep=a.ui.showContext;a.ui.showContext=(cx,cy,items)=>{got=items.flatMap((i)=>i?.items||[i]).filter((i)=>i&&i!=='sep').map((i)=>i.label);};try{const q=vp.project(new Vector3(x,y,120));a.viewportMenu({clientX:r.left+q.x,clientY:r.top+q.y,button:2,shiftKey:false,ctrlKey:false,preventDefault(){}});}finally{a.ui.showContext=keep;}return got||[];};
     a.select(a.bodySelOf([b1,b3]));
     let m=menuAt(0,400);if(!m.includes('Hide 2 Bodies'))bad.push(`right-click in empty space with 2 bodies: ${m.slice(0,4).join(' / ')}`);
     m=menuAt(0,0);if(!m.includes('Hide 2 Bodies')||ids()!==[b1,b3].join())bad.push(`right-click on a body not selected: ${m.slice(0,4).join(' / ')}; ${ids()}`);
@@ -4483,6 +4606,67 @@ const UI = {
     return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
   },
 
+  // sheet metal measured: cuts at closed corners against the same cuts on an ordinary solid, and the flat pattern against
+  // the folded volume; miter flange corners; corner fillets and chamfers in the flat
+  async 'sheet-metal-cut-square-corner'() {
+    const { run } = await import('/tests/sm-result-cases.js'), native = await run({ threads: threadsPerKernel(), part: 'square' });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+
+  async 'sheet-metal-cut-overlapped-corner'() {
+    const { run } = await import('/tests/sm-result-cases.js'), native = await run({ threads: threadsPerKernel(), part: 'closed' });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+
+  async 'sheet-metal-cut-mitred-corner'() {
+    const { run } = await import('/tests/sm-result-cases.js'), native = await run({ threads: threadsPerKernel(), part: 'butt' });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+
+  async 'sheet-metal-cut-closed-bend-corner'() {
+    const { run } = await import('/tests/sm-result-cases.js'), native = await run({ threads: threadsPerKernel(), part: 'mitre' });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+
+  // A sheet cut into pieces: a body each, folded where it was, with its own flat; and corners at other angles than 90°
+  async 'sheet-metal-cut-apart-and-angled-corners'() {
+    const { run } = await import('/tests/sm-result-cases.js'), native = await run({ threads: threadsPerKernel(), part: 'apart' });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+  async 'sheet-metal-miter-tabs-corner-fillets'() {
+    const { run } = await import('/tests/sm-result-cases.js'), native = await run({ threads: threadsPerKernel(), part: 'rest' });
+    return native.ok ? { ok: true, detail: native.results.map((r) => r.name).join(', ') } : { ok: false, detail: native.results.filter((r) => !r.ok) };
+  },
+
+  // Every command on a ribbon tab has a picture of its own (five slots, and Hole and Mounting Boss, once shared one),
+  // in a part and in an assembly, and every icon asked for by name exists
+  async 'icons-own-per-command'() {
+    const a = window.app, { ICONS } = await import('/js/icons.js'), wait = (ms) => new Promise((r) => setTimeout(r, ms)), bad = [];
+    const box = document.createElement('div'), names = {};
+    for (const [k, v] of Object.entries(ICONS)) { box.innerHTML = v; const h = box.firstElementChild.outerHTML; if (names[h]) bad.push(`${k} is the same picture as ${names[h]}`); names[h] = k; }
+    const look = async (what) => {
+      for (const tab of [...document.querySelectorAll('#cm-tabs [data-tab]')].map((e) => e.dataset.tab)) {
+        document.querySelector(`#cm-tabs [data-tab="${tab}"]`)?.click(); await wait(60);
+        const seen = {};
+        for (const b of document.querySelectorAll('.cm-btn')) {
+          const label = b.querySelector(':scope > span:last-child')?.textContent.trim(), k = names[b.querySelector('svg')?.outerHTML];
+          if (!label) continue;
+          if (!k) { bad.push(`${what} ${tab}: ${label} has no icon`); continue; }
+          if (seen[k] && seen[k] !== label) bad.push(`${what} ${tab}: ${seen[k]} and ${label} share ${k}`);
+          seen[k] = label;
+        }
+      }
+    };
+    await a.newDocument(); closeModals(); await wait(200); await look('part');
+    a.newAssembly(); await wait(600); closeModals(); await look('assembly');
+    for (const f of ['ui', 'main', 'assembly', 'drawingeditor', 'model', 'sketcher', 'collect']) {
+      const src = await (await fetch(`/js/${f}.js`)).text();
+      for (const m of src.matchAll(/\bicon(?:: |\()'(\w+)'/g)) if (!ICONS[m[1]]) bad.push(`${f}.js asks for the icon ${m[1]}, which is not there`);
+    }
+    await a.newDocument(); closeModals();
+    return { ok: !bad.length, detail: bad.length ? [...new Set(bad)] : `${Object.keys(ICONS).length} icons` };
+  },
+
   // The first dimension placed in a sketch scales the whole sketch to it (issue 32); the next one does not, and
   // with the option off the first does not either
   async 'sketch-first-dimension-scales'() {
@@ -5907,9 +6091,19 @@ const UI = {
     if (n2 !== 3 || pn(p2) !== 'X02') return { ok: false, detail: 'Numbering again' };
     // (Where Used from the part, opened from the assembly: the assembly)
     const c = asm.doc.components[0]; await asm.openPart(c.id); await wait(300);
-    const keep = a.ui.modal; let w; a.ui.modal = () => ({ close() {}, body: document.createElement('div') });
-    try { w = await a.whereUsed(); } finally { a.ui.modal = keep; }
-    if (!w?.open?.length) return { ok: false, detail: 'Where Used did not find the open assembly', w };
+    // (listed by its name, its Open button bringing it to the front; found on disk too, it is listed once)
+    const { platform } = await import('/js/platform.js');
+    const keep = a.ui.modal, find = platform.whereUsed, partPath = a.filePath, asmPath = asm.filePath; let w, box1;
+    asm.doc.name = 'Pump';
+    a.ui.modal = (t, i, body) => { box1 = body; return { close() {}, body }; };
+    try {
+      a.filePath = 'C:\\job\\Base.rcad'; asm.filePath = 'C:\\job\\Pump.rasm';
+      platform.whereUsed = async () => [{ name: 'Pump.rasm', path: 'c:/job/Pump.rasm' }, { name: 'Old.rasm', path: 'C:\\job\\Old.rasm' }];
+      w = await a.whereUsed();
+    } finally { a.ui.modal = keep; platform.whereUsed = find; a.filePath = partPath; asm.filePath = asmPath; }
+    if (w?.open?.length !== 1 || w.open[0] !== 'Pump' || w.files.length !== 1 || w.files[0].name !== 'Old.rasm') return { ok: false, detail: `Where Used: ${JSON.stringify(w)}` };
+    box1.querySelector('button').click(); await wait(400);
+    if (a.drawing !== asm || a.mode !== 'drawing') return { ok: false, detail: 'Open in Where Used did not bring up the assembly' };
     return { ok: true, detail: `2 parts numbered RC-010, RC-020 (one with a number kept), all 3 again X01…; Where Used: ${w.open.join(', ')}` };
   },
 
@@ -7443,6 +7637,62 @@ await rc.cut(h, 10);`, 'plate');
   // are buttons that say whether they are open and open / close with Enter, the icon buttons are named; Tab and Enter
   // on a panel button are left to it (no hiding, no OK); F6 goes round the panel, the ribbon and the view; a dialog
   // is named, takes the focus, keeps Tab inside and gives the focus back.
+  // The right-click menu: on a sheet metal face the feature that made it (named) and the sheet metal tools, Appearance,
+  // Export and View as menus beside it; on an edge the flanges, started on that edge; with a panel open, OK and Cancel.
+  // And the Edge Flange panel: length, angle and position to hand, the rest under More Options, which says what is changed
+  async 'right-click-menu-and-more-options'() {
+    const a=window.app,bad=[];if(a.mode==='drawing'){const i=a.tabs.findIndex((t)=>t.kind!=='drawing');if(i>=0)await a.activateTab(i);}
+    const keep=a.ui.prefs?.moreOptions,mem=a.ui.prefs?.toolMemory;a.ui.prefs={...(a.ui.prefs||{}),moreOptions:{},toolMemory:{}};
+    const {Vector3}=await import('three'),vp=a.viewport;
+    const settled=()=>until(()=>!a.kernel.pending),menu=()=>document.querySelector('#ctxmenu'),rows=(m=menu())=>[...m.querySelectorAll(':scope > .mi')],row=(t,m)=>rows(m).find((x)=>x.querySelector('.mi-label').textContent===t);
+    const at=(p)=>{const r=vp.canvas.getBoundingClientRect(),q=vp.project(new Vector3(...p));return {clientX:r.left+q.x,clientY:r.top+q.y,button:2,shiftKey:false,ctrlKey:false,preventDefault(){}};};
+    try{
+      a.newDocument();await wait(100);
+      const S=await import('/js/sketchmodel.js'),d=M.newDoc();
+      const s=M.createFeature(d,'sketch',{plane:{ref:'top'}});const p=[[-50,-30],[50,-30],[50,30],[-50,30]].map((q)=>S.addPoint(s,...q));p.forEach((id,i)=>S.addLine(s,id,p[(i+1)%4]));d.features.push(s);
+      d.features.push(M.createFeature(d,'smBase',{sketch:s.id,thickness:2,radius:2}));
+      d.features.push(M.createFeature(d,'smFlange',{edges:[{p:[50,2,0]}],length:25,angle:90}));
+      closeModals();await a.setDoc(d);await settled();a.viewport.setStandardView('iso');a.viewport.zoomToFit();await wait(500);
+      const flange=a.doc.features.at(-1).name;
+      // on the plate's top face
+      a.select(null);a.viewportMenu(at([0,2,0]));
+      const labels=rows().map((x)=>x.querySelector('.mi-label').textContent);
+      for(const w of ['Sketch','Normal To','Edge Flange…','Miter Flange…','Hem…','Break Corner…','Unbend…','View Flat Pattern','Hide Body','Material and Appearance','Export','View'])if(!labels.includes(w))bad.push(`no ${w} on a sheet metal face`);
+      if(!/^Edit /.test(labels[0]))bad.push(`first is ${labels[0]}`);
+      if(labels.length>24)bad.push(`${labels.length} rows`);
+      row('Material and Appearance').dispatchEvent(new MouseEvent('mouseenter'));
+      let sub=menu().querySelector('.submenu');if(!sub||!row('Face Appearance…',sub)||!row('Part Appearance…',sub))bad.push('Appearance does not open its menu');
+      const sr=sub?.getBoundingClientRect();if(sr&&(sr.right>innerWidth||sr.bottom>innerHeight||sr.left<0))bad.push('the menu beside it is off the window');
+      row('Export').dispatchEvent(new MouseEvent('mouseenter'));
+      if(menu().querySelectorAll('.submenu').length!==1||!row('Export Face as DXF…',menu().querySelector('.submenu')))bad.push('Export does not take the place of Appearance');
+      row('Hide Body').dispatchEvent(new MouseEvent('mouseenter'));if(menu().querySelector('.submenu'))bad.push('the menu beside it stays');
+      a.ui.closeContext();
+      // on the flange's face: Edit names the flange and opens it
+      a.select(null);const gi=vp.mesh&&[...Array(200).keys()].find((i)=>{const f=vp.faceInfo(i);return f?.planar&&Math.abs(f.normal.x)>.99&&f.center.y>8;});
+      const fc=vp.faceInfo(gi);a.select({kind:'face',face:fc,point:fc.center.toArray(),body:0});a.viewportMenu(at([0,200,0]));
+      if(!await until(()=>row('Edit '+flange)))bad.push(`the flange's face: ${rows()[0]?.textContent}`);
+      else{row('Edit '+flange).click();if(!await until(()=>a.pm?.feature?.name===flange))bad.push('Edit does not open the flange');}
+      // its panel: More Options shut, its groups out of sight; opened, it stays open for the next one
+      const pm=document.querySelector('#pm'),shown=(t)=>[...pm.querySelectorAll('.pm-gt')].some((x)=>x.textContent.includes(t)&&x.offsetParent),btn=()=>pm.querySelector('[data-more-options]');
+      const label=(t)=>[...pm.querySelectorAll('.pm-row label')].some((x)=>x.textContent.trim()===t&&x.offsetParent);
+      if(!label('Length')||!label('Angle')||!label('Position'))bad.push('length, angle and position are not to hand');
+      if(shown('Corners')||shown('Auto Relief')||btn()?.getAttribute('aria-expanded')!=='false')bad.push('More Options is not shut');
+      if(/Changed/.test(btn()?.textContent||''))bad.push(`says changed: ${btn().textContent}`);
+      a.pm.feature.corner='closed';a.ui.renderPM();
+      if(!/Changed: Corners$/.test(btn()?.textContent||''))bad.push(`the change is not named: ${btn()?.textContent}`);
+      btn().click();if(!shown('Corners')||!shown('Bend'))bad.push('More Options does not open');
+      a.ui.renderPM();if(!shown('Corners'))bad.push('More Options shuts again');
+      // with the panel open: OK and Cancel
+      a.viewportMenu(at([0,200,0]));if(rows()[0]?.textContent.indexOf('OK')!==0||!row('Cancel'))bad.push('no OK and Cancel with a panel open');
+      row('Cancel')?.click();await settled();await wait(50);if(a.pm)bad.push('Cancel leaves the panel open');
+      // an edge: a flange on it
+      const mid=[-50,2,0];
+      a.select({kind:'edge',index:0,p:mid,body:0});a.startFeature('smFlange');await wait(50);
+      if(a.pm?.feature?.edges?.[0]?.p?.join()!==mid.join())bad.push('a flange does not start on the edge');
+      a.cancelPM();await settled();
+    }finally{a.ui.closeContext();if(a.pm)a.cancelPM();a.ui.prefs.moreOptions=keep||{};a.ui.prefs.toolMemory=mem||{};a.ui.savePrefs();a.select(null);}
+    return {ok:!bad.length,detail:bad.length?bad.join('; '):'Edit names the feature, sheet metal tools, menus beside the menu, OK and Cancel; More Options shut, names what is changed, stays as left'};
+  },
   async 'accessibility'() {
     const a = window.app, { focusRegion } = await import('/js/a11y.js');
     if (a.mode === 'drawing') { const i = a.tabs.findIndex((t) => t.kind !== 'drawing'); if (i >= 0) await a.activateTab(i); }

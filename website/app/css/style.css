@@ -43,7 +43,7 @@ input, select { font: inherit; color: inherit; }
   width: 22px; height: 22px; border-radius: 50%; border: 1px solid #5d6a7a; background: none; color: #dfe5ec; cursor: pointer;
 }
 
-#dropdown, #ctxmenu {
+#dropdown, #ctxmenu, .submenu {
   position: fixed; background: var(--panel2); border: 1px solid var(--border);
   box-shadow: 0 6px 18px rgba(20,30,45,.18); padding: 4px 0; min-width: 200px; border-radius: 3px;
 }
@@ -65,6 +65,9 @@ table.bom td.num { text-align: right; }
 .mi .mi-icon svg { width: 18px; height: 18px; }
 .mi .mi-label { flex: 1; }
 .mi .mi-key { color: var(--muted); font-size: 11px; margin-left: 24px; }
+/* (a menu beside a row of the right-click menu: fixed, so that menu's scrolling doesn't cut it off) */
+.submenu { z-index: 2501; max-height: 86vh; overflow-y: auto; }
+.mi[aria-expanded="true"] { background: var(--hover); }
 .msep { height: 1px; background: var(--border-soft); margin: 4px 0; }
 
 /* ---------- Command ribbon ---------- */
@@ -241,6 +244,11 @@ table.bom th { background: #f1f5f9; font-weight: 600; }
 }
 .pm-group > .pm-gt .caret { font-size: 9px; color: var(--muted); width: 10px; }
 .pm-group.collapsed > .pm-gb { display: none; }
+/* More Options: the groups seldom needed, under a button */
+.pm-more { display: flex; align-items: baseline; gap: 6px; width: calc(100% - 12px); margin: 0 6px 8px; padding: 6px 8px; border: 1px solid var(--border-soft); border-radius: 3px; background: var(--panel); color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.pm-more:hover { background: var(--hover); }
+.pm-more .caret { font-size: 9px; color: var(--muted); width: 10px; }
+.pm-more .pm-more-set { font-weight: normal; color: var(--muted); flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .pm-gb { padding: 6px 8px; display: grid; gap: 6px; }
 .pm-row { display: grid; grid-template-columns: 92px minmax(0, 1fr); align-items: center; gap: 6px; }
 .pm-row label { color: var(--muted); }
@@ -851,6 +859,17 @@ svg.ref-arrows { position: absolute; left: 0; top: 0; pointer-events: none; z-in
   --sel: #263d5c;
 }
 [data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea { background-color: var(--panel2); color: var(--text); border-color: var(--border); }
+/* Icons (icons.js) are drawn for a light window: here their line work (strokes with no fill of their own) is lighter. Filled
+   shapes keep their dark outlines, which stand out against the fill, and so do lines drawn on a white sheet (a rect before them). */
+[data-theme="dark"] svg.ico :is(:not([fill]), [fill="none"]):not(rect:is([fill="#fff"], [fill="#eef2f7"], [fill="#f3f6fb"]) ~ *):is([stroke="#1d2430"], [stroke="#2b3340"], [stroke="#1f2937"], [stroke="#334155"], [stroke="#26303c"], [stroke="#3d4552"], [stroke="#475569"]) { stroke: #d3dae3; }
+[data-theme="dark"] svg.ico :is(:not([fill]), [fill="none"]):not(rect:is([fill="#fff"], [fill="#eef2f7"], [fill="#f3f6fb"]) ~ *):is([stroke="#596273"], [stroke="#56606f"], [stroke="#6b7280"]) { stroke: #a9b4c2; }
+[data-theme="dark"] svg.ico :is(:not([fill]), [fill="none"]):not(rect:is([fill="#fff"], [fill="#eef2f7"], [fill="#f3f6fb"]) ~ *):is([stroke="#1d4ed8"], [stroke="#2563eb"]) { stroke: #6ea3ff; }
+[data-theme="dark"] svg.ico :is(:not([fill]), [fill="none"]):not(rect:is([fill="#fff"], [fill="#eef2f7"], [fill="#f3f6fb"]) ~ *):is([stroke="#2f5f99"], [stroke="#3a6fb8"]) { stroke: #7fb0ea; }
+[data-theme="dark"] svg.ico :is(:not([fill]), [fill="none"]):not(rect:is([fill="#fff"], [fill="#eef2f7"], [fill="#f3f6fb"]) ~ *):is([stroke="#c62828"], [stroke="#e53935"]) { stroke: #ff6b66; }
+[data-theme="dark"] svg.ico :is(:not([fill]), [fill="none"]):not(rect:is([fill="#fff"], [fill="#eef2f7"], [fill="#f3f6fb"]) ~ *):is([stroke="#0b7a2b"], [stroke="#2e7d32"]) { stroke: #4cc46a; }
+[data-theme="dark"] svg.ico :is(:not([fill]), [fill="none"]):not(rect:is([fill="#fff"], [fill="#eef2f7"], [fill="#f3f6fb"]) ~ *):is([stroke="#c2410c"], [stroke="#92400e"]) { stroke: #ff8f57; }
+[data-theme="dark"] svg.ico text[fill="#c2410c"] { fill: #f0703a; }
+[data-theme="dark"] svg.ico :is([fill="#1f2937"], [fill="#334155"]) { fill: #d3dae3; }
 [data-theme="dark"] .mi.disabled { color: #6c7584; }
 [data-theme="dark"] .cm-btn:hover, [data-theme="dark"] #hud button:hover { border-color: #3f5f8c; }
 [data-theme="dark"] .cm-btn.active, [data-theme="dark"] #hud button.on { border-color: #4b77b5; }

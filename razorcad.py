@@ -982,6 +982,13 @@ class Api:
         write_atomic(path, content)
         return path
 
+    def names_in(self, folder, names):
+        """Which of the file names are already in the folder the user just picked."""
+        picked = getattr(self, '_picked_folder', None)
+        if not picked or os.path.normcase(os.path.abspath(folder)) != os.path.normcase(picked):
+            return []
+        return [n for n in names or [] if isinstance(n, str) and n and os.path.basename(n) == n and os.path.exists(os.path.join(picked, n))]
+
     def save_into(self, folder, name, b64):
         # only into the folder the user just picked, and only a plain file name (no paths)
         picked = getattr(self, '_picked_folder', None)
@@ -1247,45 +1254,63 @@ class Api:
                 pass
 
     def where_used(self, path):
-        """The assemblies and drawings (.rasm, .rdrw) in the file's folder and the folders under it (up to 3 deep,
-        4000 files) that use the file: [{ name, path }]."""
+        """The assemblies and drawings (.rasm, .rdrw) that use the file: [{ name, path }]. Looked for in its folder and
+        the folders under it (up to 3 deep), then in the folders round it: the folder above and those under that (up
+        to 2 deep; e.g. job\\drawings for a part in job\\parts), for a few seconds at most."""
         if not path or not os.path.isfile(path):
             return []
         target = os.path.normcase(os.path.abspath(path))
-        root = os.path.dirname(target)
+        root = os.path.dirname(os.path.abspath(path))
         out, seen = [], 0
-        for folder, dirs, files in os.walk(root):
-            if folder[len(root):].count(os.sep) >= 3:
-                dirs[:] = []
-            for name in files:
-                if not name.lower().endswith(('.rasm', '.rdrw')):
-                    continue
-                seen += 1
-                if seen > 4000:
-                    return out
-                full = os.path.join(folder, name)
-                try:
-                    if os.path.getsize(full) > 200 << 20:
+
+        def uses(full):
+            try:
+                if os.path.getsize(full) > 200 << 20:
+                    return False
+                with open(full, encoding='utf-8-sig') as f:
+                    doc = json.load(f)
+            except Exception:
+                return False
+            paths = []
+
+            def walk(d, depth=0):
+                if depth > 16 or not isinstance(d, dict):
+                    return
+                for p in d.get('parts') or []:
+                    if isinstance(p, dict):
+                        if p.get('path'):
+                            paths.append(p['path'])
+                        walk(p.get('doc'), depth + 1)
+                for m in d.get('models') or []:
+                    if isinstance(m, dict) and m.get('path'):
+                        paths.append(m['path'])
+            walk(doc)
+            return any(os.path.normcase(os.path.abspath(x)) == target for x in paths if isinstance(x, str))
+
+        def look(top, depth, skip=None, until=None):
+            nonlocal seen
+            for folder, dirs, files in os.walk(top):
+                if until and time.monotonic() > until:
+                    return
+                if folder[len(top):].count(os.sep) >= depth:
+                    dirs[:] = []
+                if skip:
+                    dirs[:] = [d for d in dirs if d[:1] not in '.$' and os.path.normcase(os.path.join(folder, d)) != skip]
+                for name in files:
+                    if not name.lower().endswith(('.rasm', '.rdrw')):
                         continue
-                    with open(full, encoding='utf-8-sig') as f:
-                        doc = json.load(f)
-                except Exception:
-                    continue
-                paths = []
-                def walk(d, depth=0):
-                    if depth > 16 or not isinstance(d, dict):
+                    seen += 1
+                    if seen > 4000 or (until and time.monotonic() > until):
                         return
-                    for p in d.get('parts') or []:
-                        if isinstance(p, dict):
-                            if p.get('path'):
-                                paths.append(p['path'])
-                            walk(p.get('doc'), depth + 1)
-                    for m in d.get('models') or []:
-                        if isinstance(m, dict) and m.get('path'):
-                            paths.append(m['path'])
-                walk(doc)
-                if any(os.path.normcase(os.path.abspath(x)) == target for x in paths if isinstance(x, str)):
-                    out.append({'name': name, 'path': full})
+                    full = os.path.join(folder, name)
+                    if uses(full):
+                        out.append({'name': name, 'path': full})
+
+        look(root, 3)
+        above = os.path.dirname(root)
+        # (not the whole of a drive, or of the user's own folder)
+        if above != root and os.path.dirname(above) != above and os.path.normcase(above) != os.path.normcase(os.path.expanduser('~')):
+            look(above, 2, skip=os.path.normcase(root), until=time.monotonic() + 5)
         return out
 
     def read_text(self, path):

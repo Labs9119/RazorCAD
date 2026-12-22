@@ -2571,15 +2571,22 @@ export class DrawingEditor {
     } catch (err) { this.app.toast('Save failed: ' + err.message, true); return false; }
   }
 
-  async exportPDF() {
-    if (this.tool) this.cancelTool();
-    // every view needs its lines first, and the text its fonts
+  // The drawing as a PDF (its bytes): the parts brought up to date, every view's lines and the text's fonts first.
+  // Works on a drawing not shown in a tab (Collect Files).
+  async pdfBytes() {
+    if (this.app.drawing !== this) await this.refreshModels();
     await this.updateGeometry();
+    if (this.app.drawing !== this) await this.updateCutLists?.();
     await this.loadFonts();
     const missing = this.doc.views.filter((v) => v.type !== 'detail' && !this.geos.get(v.id));
-    if (missing.length) { this.app.toast('Some views could not be drawn; the PDF leaves them out', true); }
+    if (missing.length) { this.app.toast(`${this.doc.name || 'The drawing'}: some views could not be drawn; the PDF leaves them out`, true); }
     const pages = this.doc.sheets.map((s) => ({ size: D.paperSize(s), prims: D.sheetPrims(this.doc, s, { geos: this.geos, selected: new Set(), hover: null, errors: new Map(), cutLists: this.cutLists }) }));
-    const bytes = buildPDF(pages, { title: this.doc.props.title || this.doc.name });
+    return buildPDF(pages, { title: this.doc.props.title || this.doc.name });
+  }
+
+  async exportPDF() {
+    if (this.tool) this.cancelTool();
+    const bytes = await this.pdfBytes();
     try {
       const path = await platform.saveBinary(`${this.safeName()}.pdf`, bytes, 'pdf');
       if (path) this.app.status('Exported ' + String(path).split(/[\\/]/).pop());

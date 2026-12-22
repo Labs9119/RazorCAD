@@ -237,7 +237,7 @@ Parts are saved as **.rcad** files, assemblies as **.rasm**, drawings as **.rdrw
 | **File ▸ Open Sample Part** | | The built-in sample, in a new tab |
 | **File ▸ Save** | [[Ctrl+S]] | Uses the normal Windows save dialog the first time |
 | **File ▸ Save As…** | [[Ctrl+Shift+S]] | Saves a copy under a new name |
-| **File ▸ Where Used…** | | The assemblies and drawings that use this part or assembly: those open now, and (once it is saved) those in its folder and the folders under it. **Open** opens one {idx:Where Used} |
+| **File ▸ Where Used…** | | The assemblies and drawings that use this part or assembly: those open now, and (once it is saved) those in its folder and the folders round it (under it, the one above, and those beside it). **Open** opens one {idx:Where Used} |
 | **File ▸ Revisions…** | | The revision history of the part or assembly: **New Revision** records the next revision (A, B … Z, AA; or the next number) with its date, description and who made it, sets the **Revision** property, and keeps a copy of the document as it is; **Open** opens that copy again as a new document {idx:revisions} |
 | **File ▸ Properties…** | | The part's or assembly's custom properties (see below) |
 | **File ▸ Compare With…** | | Compares the part with another version of it (see below) |
@@ -429,14 +429,16 @@ With bodies or faces selected, a right-click anywhere in the view (empty space i
 
 | Right-click on | Offers |
 |---|---|
-| A face | Sketch, Normal To, Export Face as DXF, Fillet, Chamfer, Face Appearance…, Part Appearance… |
+| A face | **Edit** the feature that made it, by its name, and **Edit Sketch** for that feature's sketch {idx:Edit Feature, from a face}; Sketch, Normal To, Fillet, Chamfer, Hole, then its body's commands |
+| A sheet metal face or edge | Edge Flange, Miter Flange, Hem (started on the edge clicked; from a face, click the edges next), Break Corner and Unbend (a flat face), View Flat Pattern |
 | An edge | Fillet, Chamfer (started with that edge), Reference Axis |
 | A vertex | Reference Point |
-| A face, edge or body | Body Properties, **Edit Material…** (the body's own material, or back to the part's), Body Appearance…, Export Body as STEP, Hide, Isolate, Make Transparent, folder commands |
+| A face, edge or body | Hide, Make Transparent, Isolate, Move/Copy, Body Properties; **Material and Appearance ▸** Edit Material… (the body's own material, or back to the part's), Face, Body and Part Appearance…; **Export ▸** Face as DXF, Flat Pattern as DXF, Body as STEP |
 | Several bodies selected | Hide, Make Transparent, Isolate, Body Appearance…, Edit Material… (one material for them all), Move/Copy, Combine, Delete |
 | A sketch in the tree | Edit, Show / Hide, Change Sketch Plane… |
-| A sheet metal body | View Flat Pattern, Export Flat Pattern as DXF |
-| Empty space | Show Hidden Bodies, Measure and view commands |
+| A sheet metal body in the tree | View Flat Pattern, Export Flat Pattern as DXF |
+| Empty space | Zoom to Fit, Measure; **View ▸** the standard views, Set as Front, Show Hidden Bodies, Show / Hide Planes |
+| Anywhere, with a feature's panel open | OK and Cancel for it |
 
 {idx:context menus}
 
@@ -1600,12 +1602,14 @@ Cones, concentric and eccentric reducers, square-, rectangle-, triangle-, pentag
 
 Click straight edges on the top or bottom face. Where the top and bottom edges of a thin sheet lie almost on top of each other on the screen, a click takes the one nearer you. With several edges, every flange folds the same way as the first edge's (**Every flange the same way as the first edge's**), even when an edge was picked on the other face of the thin sheet; untick it for each to fold away from its own face. {idx:Edge Flange}
 
+The length, angle, position and direction are at the top of the panel. **More Options** {idx:More Options}{idx:Edge Flange, More Options} opens the rest, and stays as you leave it. While it is shut it names the groups in it that are not at their standard settings (**Changed: Corners**), a tool starting with the settings you last used.
+
 | Setting | Options |
 |---|---|
-| Length | Measured to the outer virtual sharp, inner virtual sharp or tangent |
+| Length | The flange's length; under More Options, measured to the outer virtual sharp, inner virtual sharp or tangent |
 | Flange width {idx:Edge Flange, partial} | **Along the edge**: the whole edge, **Offsets from its ends** (from the start, from the end; **Swap the ends**), or **A width in its middle**; the rest of the edge stays as it is, with reliefs where the bend ends. **Reliefs inside the width** {idx:relief, inside the flange width}: the flange is made narrower by its reliefs, so flange and reliefs together take the width set (off: the reliefs are cut beside it) |
 | Angle | Flange angle |
-| Position | Material inside, material outside, bend outside, plus an offset; flip |
+| Position | Material inside, material outside, bend outside; flip. An offset under More Options |
 | Bend radius | Its own radius, or the default |
 | Auto relief | Rectangular, obround or tear relief where a bend ends next to material |
 | Corners | Flanges picked together that meet at a corner (and, with **Also where they meet flanges made before** ticked, the default for new edge flanges, where a flange meets one made in an earlier feature: an edge flange added next to another, one side at a time {idx:edge flange, next to another}{idx:mitred corner, flanges added one at a time}. The earlier flange is cut back to the new one's bend line, as if both were made together, and the corner is made the same way: a box flanged one side at a time comes out as with the four sides picked together. A flange folded the other way is left alone): **Corner to corner** (the default: each runs on up to the other's inside face and ends square, their inside edges the gap apart; the outside corner is left open and the bends end in a V cutout), **Mitred** (they meet on the diagonal), **Overlap** (one runs on to cover the other's end) or **Open**. Closed corners keep a gap (default 0.5 mm). **Gap set as** {idx:corner gap, share of the thickness}: **A distance** (mm) or **A share of the thickness** (%, so it follows the thickness). For Overlap, **Overlap** sets how far the covering flange runs over the other's end, as a share of the thickness (100 %: all of it). **Cutout in the bend region** {idx:closed corner, cutout}{idx:3-bend corner}: **None**, **Circular**, **U** or **V** (open out to the corner) or **Square**, of the diameter (or size) set and moved in from the corner by the **offset**: cut through the corner where the two bends and the base meet (the 3-bend corner), in the folded part and the flat alike.  Flanges bent to other angles than 90° (walls leaning in or out, as on a hopper) and edges that meet at other angles than 90° close the same way: each wall is cut back, or run on, so the walls meet as folded instead of passing through each other, and each bend is cut along a curved line in the flat: the two bends start from the base's corner point and meet there, and the gap opens from it, so the seam carries on down the bends with the same gap. Every edge is cut square to the sheet, as a laser cuts it: none is bevelled onto the mitre. For Overlap, **Swap** reverses which covers, and the Bend region is a V cutout or Closed. |
@@ -1702,11 +1706,15 @@ Closes the corners between flanges: one flange covers the other's end, with a ga
 
 ## Break Corner
 
-**Sheet Metal ▸ Break Corner** rounds (a radius) or chamfers (a distance along each edge) the sheet's outside corners: the corners of its outline, through the thickness. It is done in the flat pattern, so the part is cut that way. Click flat faces to break only their corners; with none, every outside corner of the part. Corners at a bend, inside corners and corners next to curved edges are left as they are, and so are corners whose edges are too short for the size (the note counts them). {idx:Break Corner}{idx:corners, rounded (sheet metal)}
+**Sheet Metal ▸ Break Corner** rounds (a radius) or chamfers (a distance along each edge) the sheet's outside corners: the corners of its outline, through the thickness. It is done in the flat pattern, so the part is cut that way. Click flat faces to break only their corners; with none, every outside corner of the part. **Fillet** and **Chamfer** on single corner edges (through the thickness) do the same for just those corners. Corners at a bend, inside corners and corners next to curved edges are left as they are, and so are corners whose edges are too short for the size (the note counts them). {idx:Break Corner}{idx:corners, rounded (sheet metal)}
 
 ## Mid-Surface
 
 **Sheet Metal ▸ Mid-Surface** makes a surface body halfway through the sheet: click its top or bottom face, and every face joined to it on that side is moved in half the thickness. **Thickness** empty uses the sheet's own; set it for a body of even thickness that is not sheet metal. The body is left as it is. {idx:Mid-Surface}{idx:surface, mid-plane}
+
+## Cutting a sheet metal part in two
+
+A cut that goes right through a sheet metal part leaves a body for each piece, as it does for any other body. {idx:sheet metal, cut in two}{idx:cut, sheet metal in two} Each is a sheet metal body with its own bends and its own flat pattern, folded where it was; the biggest keeps the part's name. Flanges, cuts and hems can go on any of them. A part cut in two while it is unbent comes apart when it is bent again. (A part made with Lofted Bend stays one body.)
 
 ## Unbend and Bend
 
@@ -1714,7 +1722,7 @@ Closes the corners between flanges: one flange covers the other's end, with a ga
 
 ## Cuts and other features on sheet metal
 
-Cuts on sheet metal (extruded cut and so on) become holes in the flat pattern, so the flat pattern always matches. A cut may run out over the edge of the sheet or of a bend, as for rounded corners on a rolled door. Holes (the Hole feature) work on sheet metal too. Other features that change a sheet metal body are allowed, but the flat pattern can't follow them; this is shown in Body Properties and the DXF preview. A cut that can't be carried into the flat pattern says so under the feature ("⚠ Not in the flat pattern of …", with the reason), for example one that stops just short of cutting a piece off, leaving a sliver of a bend: make it reach right through.
+Cuts on sheet metal (extruded cut and so on) become holes in the flat pattern, so the flat pattern always matches. A cut may run out over the edge of the sheet or of a bend, as for rounded corners on a rolled door. Holes (the Hole feature) work on sheet metal too. A **Fillet**, or a **Chamfer** with equal sides, on the sheet's corners (edges through the thickness) is in the flat pattern too. Other features that change a sheet metal body are allowed, but the flat pattern can't follow them; this is shown in Body Properties and the DXF preview, and a fillet or chamfer says so under the feature. A cut that can't be carried into the flat pattern says so under the feature ("⚠ Not in the flat pattern of …", with the reason), for example one that stops just short of cutting a piece off, leaving a sliver of a bend: make it reach right through.
 
 ## Flatten
 
@@ -2216,7 +2224,15 @@ When an assembly holds parts or sub-assemblies that are only inside it (as a STE
 
 ## Collect Files
 
-**File ▸ Collect Files…** (in an assembly) {idx:Collect Files}{idx:copying an assembly} copies the assembly with everything in it into one folder: each part and sub-assembly a file of its own (as the assembly has it now), the assembly last, using those files. Names can be given something **before** and **after** them (e.g. `P1-`), to start a variant of the design or send it all to someone. The assembly open here is left as it is.
+**File ▸ Collect Files…** (in a part or an assembly) {idx:Collect Files}{idx:copying an assembly}{idx:copying a part with its drawings} copies it into one folder, to start a variant of the design or send it all to someone. For an assembly, everything in it comes too: each part and sub-assembly a file of its own (as the assembly has it now), the assembly last, using those files. The part or assembly open here is left as it is. The copies use each other: parts made by Bodies to Parts follow the copied master when it is copied with them. In its window:
+
+- **Folder**: **Browse…** to choose where the files go. **Collect** writes them. Files of the same names already there are named in the window, and the button reads **Replace … and Collect**. The files being copied, and files open in RazorCAD, are never written over: choose another folder or other names.
+- **Before names** / **After names**: text put before and after every name (e.g. `J1500-`, ` rev A`).
+- The list shows every file to be written: its name now and, beside it, its new name. Type a name of its own for any file (shown in bold; it no longer takes the text before and after). Clear it to go back. Two files can't be given the same name: the clash is outlined in red and Collect waits until one is changed.
+- **Drawings of them too**: the drawings of the part (or of the assembly and its parts) are copied as well, each using the copies instead of the originals. Drawings are found open in RazorCAD (with changes not saved yet) and in the folders of the files copied, the folders under them (three levels), the folder above and the folders beside them. A drawing that also shows something not copied keeps using that where it was; the status bar names it.
+- **Each drawing as a PDF too**: a PDF of every copied drawing, all its sheets, beside it with the same name.
+
+The two tick boxes are remembered for next time.
 
 ## Big assemblies
 
@@ -2831,6 +2847,7 @@ A body or part with no material uses 1.00 g/cm³ for mass calculations.
 
 | Date | Software version | Changes |
 |---|---|---|
+| 2026-12-22 | 0.21.14-beta | Sheet metal: corners at any angle in a second or two, a part cut in two is a body for each piece, no tabs at a miter flange's corners, cuts and fillets at corners in the flat pattern. Edge Flange with More Options. Right-click a face to edit the feature that made it, with the sheet metal tools and OK / Cancel. Collect Files for parts, with drawings and PDFs, a list of new names, and never over the originals. New icons. |
 | 2026-12-16 | 0.21.13-beta | Mirror: bodies, features, sketches or reference geometry, about a plane or face you click. Section View from any face or plane you click. Sheet Metal Tab. Projected sketch geometry stays linked when trimmed. Up To Surface reports a profile passing beside a curved face. Drawings: centred dimension text, angle text along its arc, hidden lines in detail views. Sketch relations to reference axes and points. PTFE in the materials. |
 | 2026-12-08 | 0.21.12-beta | Layout sketches in assemblies. Sheet metal: stock sheets and cost, Break Corner, Mid-Surface, Rip, Relief Patch, closed 3-bend corners, miter flange corners mitred through every fold. Extrude Up To Surface on curved faces. The first dimension scales the sketch. Set as Front. Section View cut faces in each part's colour, hatched by material. |
 | 2026-12-02 | 0.21.11-beta | A component's own Front, Top and Right Planes and Origin in assemblies, for mates; Mate to Origin. Each tool's last settings remembered. Edge flanges added one at a time meet at closed, mitred or overlapped corners. |

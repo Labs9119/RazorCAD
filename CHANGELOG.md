@@ -6,6 +6,73 @@ Detailed status of the change-request documents: `Change requests\Progress.md`.
 
 ---
 
+## 2026-12-22 23:20 — Sheet metal at any angle and cut in two, a shorter Edge Flange panel, a right-click menu that helps
+
+- **Flanges round corners that are not 90°** (a triangle, a hexagon, a skewed plate) are made in a second or two; three
+  flanges round a triangle took half a minute. Their flat patterns are right too: a little metal was missing where two
+  bends meet at a sharp corner, and a skewed plate could get small false holes.
+- **A sheet metal part cut right through is now a body for each piece**, as an ordinary body is, each with its own bends
+  and flat pattern. The loose piece used to stay in the same body and was laid flat beside it. Cut while unbent, the part
+  comes apart when it is bent again.
+- **Edge Flange**: length, angle, position and direction are at the top of the panel; the rest is under **More Options**.
+  It stays open or shut as you leave it, and while it is shut it names what under it is not at its standard setting.
+- **Right-click menu** in a part:
+  - on a face, **Edit** the feature that made it, by name, and its sketch.
+  - on sheet metal, Edge Flange, Miter Flange, Hem, Break Corner, Unbend and View Flat Pattern; on an edge they start on
+    that edge.
+  - with a feature's panel open, OK and Cancel.
+  - materials and appearances, exports and views are in menus of their own beside it, so it is shorter.
+
+## 2026-12-22 22:17 — Sheet metal corners and flat patterns that match the part, Collect Files keeps originals safe, Where Used, icons
+
+- **Miter Flange: no more little tabs or notches at a corner** (GitHub issue 31): with two or more folds, the metal
+  that runs on past the first bend to reach the corner was carried round the next fold and stood up beside it. It is
+  now cut back at each fold.
+- **Cuts through a closed corner**: a cut taken across a mitred, overlapped or closed corner left a loose sliver in
+  the flat pattern and its DXF, and could leave metal in the folded part. The flat and the part now lose the same
+  metal, for every kind of corner.
+- **Fillet and Chamfer on a sheet metal part's corners now reach the flat pattern** and its DXF: a plain fillet, or a
+  chamfer of equal sides, on edges through the thickness is made as Break Corner makes it. One that can't be in the
+  flat (along a long edge, say) says so under the feature: "⚠ Not in the flat pattern of …", with the reason.
+- **Collect Files**:
+  - it never writes over the files being copied, nor over one open in RazorCAD. Files already in the folder are
+    named in its window, and the button then reads **Replace … and Collect**.
+  - parts made by Bodies to Parts, copied together with their master, now follow the copied master, not the original.
+  - drawings are also found in the folder above and in the folders beside it (a Drawings folder next to Parts).
+- **Where Used** works again (it stopped with an error), and looks in the same places.
+- **Icons**: every command on a tab now has a picture of its own (the five slots, Hole and Mounting Boss, Rib and Snap
+  Hook, the 3D printing holes and many others shared one). The sheet metal, export, view and annotation icons that
+  were hard to read are redrawn, and in the dark theme line icons are light: Undo, Redo, the sketch tools and others
+  almost disappeared.
+
+## 2026-12-16 20:01 — Sheet Metal Extrude: a formed curve running into a bend no longer gets a bend of its own
+
+- A sheet metal profile of splines and arcs (a folded blade: its skins formed, its nose a drawn bend) could get a
+  small extra bend (e.g. "UP 0.91° R2") where a spline met the arc, though the sketch was tangent there. The
+  formed curve is followed by arcs, and the arcs chosen could end a fraction of a degree off the curve's own
+  direction, which read as a sharp corner. They now end in the curve's direction, so the flat shows the drawn
+  bends only.
+
+## 2026-12-16 18:34 — Collect Files: the folder, and every file's new name, in its window
+
+- **Collect Files** now chooses the folder in its own window (**Browse…**), and **Collect** writes the files, instead
+  of asking for the folder after OK.
+- Its window lists every file to be written (the part, or the assembly with its parts and sub-assemblies, and the
+  drawings found) with its name now and its new name. The text before and after names shows in the new names as you
+  type it; any file can be given a name of its own instead (shown in bold; cleared, it goes back). Two files given the
+  same name are outlined in red and Collect waits.
+
+## 2026-12-16 18:24 — Collect Files: parts too, with their drawings and PDFs
+
+- **File ▸ Collect Files…** now works on a part as well as an assembly: the part is copied into a folder you choose,
+  with something before or after its name if you like.
+- **Drawings of them too** (ticked by default): the drawings of the part, or of the assembly and its parts, are
+  copied with them and point at the copies. They are found open in RazorCAD (unsaved changes included) and in the
+  copied files' folders and the folders under them.
+- **Each drawing as a PDF too** (ticked by default): every copied drawing also as a PDF of all its sheets, beside it.
+- The choices are remembered. The status bar says how many drawings and PDFs were written, and names any part a
+  drawing still uses from where it was because it wasn't copied.
+
 ## 2026-12-16 18:02 — Drawings: angle dimension text along its arc
 
 - **Angle dimensions**: the text was always level and sat across the arc's middle, so the arc ran through it. It now

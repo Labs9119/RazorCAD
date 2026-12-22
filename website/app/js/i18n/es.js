@@ -1047,4 +1047,10 @@ export default {
   "Part material": "Material de la pieza",
   "The wide side stands upright (in a sketch on an upright plane, it lies in that plane). Rotate Profile by 90° turns it, for wall studs for example.": "El lado ancho queda vertical (en un croquis en un plano vertical, queda en ese plano). Girar el perfil 90° lo gira, por ejemplo para montantes de pared.",
   "Timber Works": "Trabajos en madera",
+  "More Options": "Más opciones",
+  "Changed:": "Cambiado:",
+  "Material and Appearance": "Material y apariencia",
+  "Length and Offset": "Longitud y desfase",
+  "Flange": "Brida",
+  "Set as Front": "Definir como alzado",
 };

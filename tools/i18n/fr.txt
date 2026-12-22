@@ -1063,3 +1063,9 @@
 1063|Matériau de la pièce
 1064|Le grand côté reste vertical (dans une esquisse sur un plan vertical, il reste dans ce plan). Faire pivoter le profil de 90° le tourne, par exemple pour des montants de mur.
 1065|Travaux bois
+1066|Plus d’options
+1067|Modifié :
+1068|Matériau et apparence
+1069|Longueur et décalage
+1070|Bord
+1071|Définir comme face

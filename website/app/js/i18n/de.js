@@ -1037,4 +1037,10 @@ export default {
   "Part material": "Teilematerial",
   "The wide side stands upright (in a sketch on an upright plane, it lies in that plane). Rotate Profile by 90° turns it, for wall studs for example.": "Die breite Seite steht senkrecht (in einer Skizze auf einer senkrechten Ebene liegt sie in dieser Ebene). Das Profil um 90° zu drehen dreht sie, zum Beispiel für Wandständer.",
   "Timber Works": "Holzbau",
+  "More Options": "Weitere Optionen",
+  "Changed:": "Geändert:",
+  "Material and Appearance": "Material und Darstellung",
+  "Length and Offset": "Länge und Versatz",
+  "Flange": "Lasche",
+  "Set as Front": "Als Vorderansicht festlegen",
 };

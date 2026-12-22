@@ -300,6 +300,8 @@ export const platform = {
     return 'Downloads';
   },
 
+  // Which of these file names are already in the folder chosen with pickFolder.
+  async namesIn(folder, names) { return desktop ? (await api().names_in(folder, names)) || [] : []; },
   // Write a file into the folder chosen with pickFolder (no dialog). Returns the path, or null.
   async saveInto(folder, name, bytes) {
     if (desktop) return api().save_into(folder, name, b64(bytes));

@@ -367,15 +367,24 @@ export function fold(sheet) {
   // all bends: the start of the first bend stays put (the sheet's frame is placed there)
   root ||= links.find((lk) => lk.b === bends[0])?.A;
   root.M = IDENT;
-  const queue = [root];
-  while (queue.length) {
-    const P = queue.shift();
-    for (const lk of links) {
-      if (lk.A === P && !lk.B.M) { lk.B.M = mulM(P.M, bendLocal(lk.b, t)); queue.push(lk.B); }
-      else if (lk.B === P && !lk.A.M) { lk.A.M = mulM(P.M, invM(bendLocal(lk.b, t))); queue.push(lk.A); }
+  const spread = (queue) => {
+    while (queue.length) {
+      const P = queue.shift();
+      for (const lk of links) {
+        if (lk.A === P && !lk.B.M) { lk.B.M = mulM(P.M, bendLocal(lk.b, t)); queue.push(lk.B); }
+        else if (lk.B === P && !lk.A.M) { lk.A.M = mulM(P.M, invM(bendLocal(lk.b, t))); queue.push(lk.A); }
+      }
     }
+  };
+  spread([root]);
+  // (a piece cut off from the rest: where it was before the cut, folded on from there)
+  for (const l of sheet.loose || []) {
+    const P = panelAt(l.pt);
+    if (!P || P.M) continue;
+    P.M = l.M;
+    spread([P]);
   }
-  for (const p of [...panels, ...joints.values()]) if (!p.M) p.M = IDENT; // a loose piece (cut off): stays flat in place
+  for (const p of [...panels, ...joints.values()]) if (!p.M) p.M = IDENT; // one with no such place: stays flat
   // the panel holding a flat point, or the nearest one (when a hole was cut there)
   const panelNear = (p) => {
     let best = panelAt(p), bd = Infinity;
@@ -411,11 +420,11 @@ function seamRips(seams, t) {
 // (Kernel Lab) bend solids made, by their inputs written out: the same inputs, the same solid
 const LAB_BENDS = (globalThis.LAB_BENDS ??= { hits: 0, misses: 0, keyMs: 0 });
 const BEND_MEMO = new Map();
-function bendKey(b, t, piece, vcuts) {
+function bendKey(b, t, piece, vcuts, gone) {
   const t0 = performance.now();
   try {
     const seen = new Set();
-    return JSON.stringify([b, t, piece, vcuts], (k, v) => {
+    return JSON.stringify([b, t, piece, vcuts, gone], (k, v) => {
       if (v && typeof v === 'object') {
         if (v.wrapped) return { brep: oc().BRepToolsWrapper.Write(v.wrapped) };
         if (seen.has(v)) throw new Error('cycle');
@@ -425,25 +434,26 @@ function bendKey(b, t, piece, vcuts) {
     });
   } catch { return null; } finally { LAB_BENDS.keyMs += performance.now() - t0; }
 }
-function bendSolid(b, t, piece, vcuts = null) {
-  const key = bendKey(b, t, piece, vcuts);
+function bendSolid(b, t, piece, vcuts = null, gone = null) {
+  const key = bendKey(b, t, piece, vcuts, gone);
   const hit = key && BEND_MEMO.get(key);
   if (hit) { LAB_BENDS.hits++; BEND_MEMO.delete(key); BEND_MEMO.set(key, hit); return hit.clone(); }
   LAB_BENDS.misses++;
-  const sol = bendSolidMade(b, t, piece, vcuts);
+  const sol = bendSolidMade(b, t, piece, vcuts, gone);
   if (key && sol) {
     BEND_MEMO.set(key, sol.clone());
     while (BEND_MEMO.size > 64) { const [k0, v0] = BEND_MEMO.entries().next().value; v0.delete?.(); BEND_MEMO.delete(k0); }
   }
   return sol;
 }
-function bendSolidMade(b, t, piece, vcuts = null) {
+// gone: what cuts took of its run-ons into those corners (faces in the flat, sheet.cornerCuts).
+function bendSolidMade(b, t, piece, vcuts = null, gone = null) {
   if (b.zone) return zoneBendSolid(b, t, piece);
   const full = b.w * b.ba;
   const partial = piece && Math.abs(areaOf(piece) - full) > full * 1e-6;
   let x0 = 0, x1 = b.w;
   const cuts = [];
-  if (vcuts && !partial) {
+  if (vcuts) {
     for (const v of vcuts) {
       if (!(v.top > 1e-6) && !v.line) continue;
       const len = (v.line ? Math.max(0, ...v.line) : v.top) + 2 * t;
@@ -455,9 +465,18 @@ function bendSolidMade(b, t, piece, vcuts = null) {
   const prof = R.makePolygon([P3(q0, 0), P3(q1, 0), P3(q1, t), P3(q0, t)]);
   let sol = R.revolution(prof, [b.p0[0], b.p0[1], axisZ(b, t)], [b.e[0], b.e[1], 0], (bendSign(b) * b.ang * 180) / Math.PI);
   free(prof);
-  if (partial) {
-    const sf = stripFace(b), missing = bop('cut', sf, piece);
-    for (const face0 of facesOf(missing)) {
+  if (partial || gone?.length) {
+    // (the strip as long as the bend was made: with its run-ons, which a cut in the bend leaves as they are)
+    const own = stripFace(b), sf = rectFace(q0, b.e, b.d, x1 - x0, b.ba);
+    let missing = partial ? bop('cut', own, piece) : null;
+    for (const g of gone || []) {
+      const c = bop('common', sf, g), next = missing && c ? bop('fuse', missing, c) : missing || c;
+      if (next !== missing) free(missing);
+      if (next !== c) free(c);
+      missing = next;
+    }
+    free(own);
+    for (const face0 of missing ? facesOf(missing) : []) {
       // (material missing at the bend's edge, e.g. a corner notch on a part that is all one bend: carried on a little
       // past the edge, so the tool's faces don't lie on the bend's own end faces, a boolean that takes away the wrong
       // side)
@@ -838,6 +857,42 @@ export function cornerAt(sheet, modelPt) {
   return { chosen: c.id, other: o.id, dist: best.d };
 }
 
+// ---- cuts at closed corners
+// A corner's bends (and a mitred one's walls) run on past their ends, which the region doesn't hold: what a cut takes
+// of a run-on is kept with the sheet, sheet.cornerCuts [{ bend, wall, face }] (face: flat, beyond the bend's end), and
+// taken off it both when folded (toSolid) and in the flat (flatRegion).
+// The run-ons there are: { b, wall, face } (each as far as it could reach).
+function runOnZones(sheet) {
+  const out = [], t = sheet.t, byId = new Map(sheet.bends.map((b) => [b.id, b]));
+  for (const c of sheet.corners || []) {
+    const A = byId.get(c.a), B = byId.get(c.b), pair = A && B && cornerPairs({ bends: [A, B], t }, c.type === 'any')[0];
+    if (!pair) continue;
+    for (const [b, top, h] of [[A, c.ea, c.ha], [B, c.eb, c.hb]]) {
+      if (b.zone) continue;
+      const line = c.type === 'any' ? c.lines?.[b.id] : null;
+      const far = (c.type === 'butt' || c.bend === 'mitre' ? Math.max(A.R, B.R) : line ? Math.max(0, ...line) : top || 0) + 2 * t;
+      const atEnd = d2(s2(pair.X, b.p0), b.e) > b.w / 2, x = atEnd ? b.w : -far;
+      out.push({ b, wall: false, face: rectFace(a2(b.p0, m2(b.e, x)), b.e, b.d, far, b.ba) });
+      if (c.type === 'butt' && h > 1e-6) out.push({ b, wall: true, far, face: rectFace(a2(a2(b.p0, m2(b.e, x)), m2(b.d, b.ba)), b.e, b.d, far, h) });
+    }
+  }
+  return out;
+}
+const cornerCutsOf = (sheet, b, wall = false) => (sheet.cornerCuts || []).filter((c) => c.bend === b.id && c.wall === wall).map((c) => c.face);
+// a bend's run-on at the corner X (its solid, in the A side's coordinates) less the cuts through it; null: all cut away
+function lessCuts(sheet, b, X, piece) {
+  const cuts = piece ? cornerCutsOf(sheet, b) : [];
+  if (!cuts.length) return piece;
+  const far = 1e3 + b.w, x = d2(s2(X, b.p0), b.e) > b.w / 2 ? b.w : -far, zone = rectFace(a2(b.p0, m2(b.e, x)), b.e, b.d, far, b.ba);
+  let out = piece;
+  for (const g of cuts) for (const f0 of facesOf(bop('common', zone, g))) {
+    const f = pastEdge(zone, f0, sheet.t) || f0, tool = wrapTool(b, sheet.t, f);
+    out = swap(out, cut3(out, tool));
+    free(tool);
+  }
+  return [...R.iterTopo(out.wrapped, 'solid')].length ? out : null;
+}
+
 // The folded (or, when unbent, flat) body in model coordinates.
 // (Kernel Lab) the last folds, by the sheet's content (tools/patch_fold_memo.py)
 const FOLD_MEMO = new Map();
@@ -914,13 +969,20 @@ function toSolidMade(sheet) {
       vcuts.get(bd.id).push({ X: pair.X, top, mid: Math.min(c.ea ?? 0, c.eb ?? 0), relief: cornerRelief0(c, t) });
     }
   }
-  const linkCount = new Map();
-  for (const lk of links) linkCount.set(lk.b.id, (linkCount.get(lk.b.id) || 0) + 1);
+  // (a bend cut into pieces by slots: each end's run-on goes with the piece nearest that end)
+  const spans = new Map(links.map((lk) => {
+    const bb = lk.piece ? bbox2(lk.piece) : null, xs = bb ? [bb.min[0], bb.max[0]].flatMap((x) => [bb.min[1], bb.max[1]].map((y) => d2(s2([x, y], lk.b.p0), lk.b.e))) : [0, lk.b.w];
+    return [lk, [Math.min(...xs), Math.max(...xs)]];
+  }));
+  const endPiece = (b, v) => {
+    const own = links.filter((lk) => lk.b === b), atEnd = d2(s2(v.X, b.p0), b.e) > b.w / 2;
+    return own.reduce((m, lk) => ((atEnd ? spans.get(lk)[1] > spans.get(m)[1] : spans.get(lk)[0] < spans.get(m)[0]) ? lk : m), own[0]);
+  };
   const doneV = new Set();
   for (const lk of links) {
-    const v = linkCount.get(lk.b.id) === 1 ? vcuts.get(lk.b.id) : null;
+    const at = (vcuts.get(lk.b.id) || []).filter((x) => endPiece(lk.b, x) === lk), v = at.length ? at : null;
     if (v) doneV.add(lk.b.id);
-    parts.push(placed(bendSolid(lk.b, t, lk.piece, v), lk.A.M, false));
+    parts.push(placed(bendSolid(lk.b, t, lk.piece, v, v ? cornerCutsOf(sheet, lk.b) : null), lk.A.M, false));
   }
   for (const c of sheet.corners || []) {
     const any = c.type === 'any';
@@ -932,7 +994,7 @@ function toSolidMade(sheet) {
       const pair = cornerPairs({ bends: [la.b, lb.b], t }, true)[0];
       for (const bd of [la.b, lb.b].filter((x) => pair && c.lines?.[x.id] && !doneV.has(x.id))) {
         let p = null;
-        try { p = vcutRunOn(bd, t, pair.X, 0, 0, 0, c.lines[bd.id]); } catch { p = null; }
+        try { p = lessCuts(sheet, bd, pair.X, vcutRunOn(bd, t, pair.X, 0, 0, 0, c.lines[bd.id])); } catch { p = null; }
         if (p) parts.push(applyM(p, (bd === la.b ? la : lb).A.M));
       }
       continue;
@@ -948,7 +1010,7 @@ function toSolidMade(sheet) {
         // (only bends cut into pieces by slots get their run-on as a separate solid, without the set-back)
         for (const [bd, top] of [[la.b, c.ea], [lb.b, c.eb]].filter(([bd]) => !doneV.has(bd.id))) {
           let p = null;
-          try { p = vcutRunOn(bd, t, pair.X, top ?? 0, Math.min(c.ea ?? 0, c.eb ?? 0)); } catch { p = null; }
+          try { p = lessCuts(sheet, bd, pair.X, vcutRunOn(bd, t, pair.X, top ?? 0, Math.min(c.ea ?? 0, c.eb ?? 0))); } catch { p = null; }
           if (p) parts.push(applyM(p, la.A.M));
         }
         // both bends set back: the round at the corner point joins them through the panel
@@ -960,6 +1022,10 @@ function toSolidMade(sheet) {
       continue;
     }
     let { a: pa, b: pb } = cornerPieces(la.b, lb.b, t);
+    if (sheet.cornerCuts) {
+      const X = cornerPairs({ bends: [la.b, lb.b], t })[0]?.X;
+      if (X) { pa = lessCuts(sheet, la.b, X, pa); pb = lessCuts(sheet, lb.b, X, pb); }
+    }
     const bb = bbox2(sheet.region);
     const H = bb.max[0] - bb.min[0] + bb.max[1] - bb.min[1] + 10 * t;
     if (!butt) {
@@ -981,7 +1047,15 @@ function toSolidMade(sheet) {
         let wr = null;
         try { wr = wallRunOn(la.b, lb.b, t, side === 'a' ? c.ha : c.hb, side); } catch { wr = null; }
         if (wr && cut) { try { wr = wr.cut(cut); } catch { wr = null; } }
-        if (wr) parts.push(applyM(wr, la.A.M));
+        if (wr) wr = applyM(wr, la.A.M);
+        // (cuts through it: in the wall's own flat, then folded with it)
+        for (const g of wr && lk.B.M ? cornerCutsOf(sheet, lk.b, true) : []) {
+          const tool = applyM(placed(prismOf(g, 3 * t), transM([0, 0, -t])), lk.B.M, false), next = bop('cut', wr, tool);
+          free(tool);
+          wr = next;
+          if (!wr) break;
+        }
+        if (wr && [...R.iterTopo(wr.wrapped, 'solid')].length) parts.push(wr);
       }
     }
     if (pa) parts.push(pa);
@@ -994,12 +1068,18 @@ function toSolidMade(sheet) {
   let sol = parts[0], fused = null;
   if (nBase > 1) {
     const base = parts.slice(0, nBase), v = base.reduce((a, p) => a + R.measureVolume(p), 0);
+    let exact = null;
     // (to 1 part in 100 000: a converted bend's curved ends are fitted, which moves its volume by about a millionth;
     // glued first, then in one go without the glue: the glue mishandles bends that only touch along a line, as at
     // a square corner, where the V cuts meet at the corner point)
     for (const glue of [true, false]) {
       try { fused = soleSolid(boolOf('fuse', parts[0], base.slice(1), { glue, solid: true })); } catch { fused = null; }
+      // (the quick volume is a little out on a bend's curved ends: the accurate one, when they disagree)
       if (fused && Math.abs(R.measureVolume(fused) - v) <= Math.abs(v) * 1e-5) break;
+      if (fused) {
+        exact ??= base.reduce((a, p) => a + solidVolume(p), 0);
+        if (Math.abs(solidVolume(fused) - exact) <= Math.abs(exact) * 1e-5) break;
+      }
       free(fused); fused = null;
     }
     if (fused) sol = fused;
@@ -1638,13 +1718,21 @@ function wallsToPlanes(sheet, A, B, X, type, gap, overlap = 1, mitres = null) {
     return out;
   };
   const lines = {};
+  // (a miter flange's later folds: their bends start from two walls, each run on to the mitre, not from one corner point)
+  const fromOne = links.find((l) => l.b.id === A.id)?.A === links.find((l) => l.b.id === B.id)?.A;
   for (const { w, u0 } of ends) {
     // (on the mitre; or, for 'square' and 'overlap', from the mitre at the base bent over, as q², to the wall's end)
     // (from the base's corner point: both bends start there and meet at it, so no corner of the base is left between
     // them; the gap opens from it smoothly, its full width by RELIEF_FADE up the bend, never past the mitre itself)
     let m = bendLine(w, mitre, gap / 2);
     const m0 = m && bendLine(w, mitre, 0);
-    if (m && m0) m = m.map((x, k) => { const q = Math.min(1, k / (N * RELIEF_FADE)); return Math.min(m0[k], x - m[0] * (1 - q) ** 2); });
+    // (that point is past the bend's end at a corner wider than 90°, the line then starting at the end itself; at a
+    // sharper one it is before the end. Both bends must leave it at an angle to each other: two ends lying on the
+    // mitre together take the kernel many seconds to fuse, and come out wrong)
+    if (m && m0 && fromOne) {
+      const back = Math.min(0, m0[0]) - m[0];
+      m = m.map((x, k) => { const q = Math.min(1, k / (N * RELIEF_FADE)); return Math.min(m0[k], x + back * (1 - q) ** 2); });
+    }
     const line = type === 'butt' && m ? m : Array.from({ length: N + 1 }, (_, k) => (m ? m[k] + (u0 - m[N]) * (k / N) ** 2 : u0 * (k / N) ** 2));
     lines[w.W.id] = line.map((x) => Math.round(x * 1e9) / 1e9);
   }
@@ -1694,6 +1782,17 @@ export function cutSheet(sheet, tool) {
   if (sheet.lofted) return cutLofted(sheet, tool);
   const W = frameM(sheet.frame), t = sheet.t;
   let holes = null;
+  // (what the tool takes of the corners' run-ons, beyond the region: kept with the sheet, see runOnZones)
+  const zones = runOnZones(sheet), cornerCuts = [...(sheet.cornerCuts || [])];
+  let hitCorner = false;
+  const intoRunOns = (b, wall, face) => {
+    for (const z of zones) {
+      if ((b && z.b !== b) || (wall != null && z.wall !== wall)) continue;
+      const got = bop('common', z.face, face);
+      if (got && areaOf(got) > 1e-9) { cornerCuts.push({ bend: z.b.id, wall: z.wall, face: got }); hitCorner = true; } else free(got);
+    }
+  };
+  const grown = (box, by) => ({ min: [box.min[0] - by, box.min[1] - by], max: [box.max[0] + by, box.max[1] + by] });
   const midPlane = (box) => rectFace([box.min[0] - 1, box.min[1] - 1], [1, 0], [0, 1], box.max[0] - box.min[0] + 2, box.max[1] - box.min[1] + 2);
   // the tool's section with the mid-thickness plane of a panel (whose flat → model placement is M)
   const section = (box, M) => {
@@ -1704,12 +1803,16 @@ export function cutSheet(sheet, tool) {
   };
   if (sheet.flat) {
     const P = fold(sheet).panelNear(sheet.flat.pt);
-    holes = section(bbox2(sheet.region), P?.M || IDENT);
+    holes = section(grown(bbox2(sheet.region), zones.reduce((m, z) => Math.max(m, z.far || 0), 0)), P?.M || IDENT);
+    if (holes) intoRunOns(null, null, holes);
   } else {
     const { panels, links } = fold(sheet);
     for (const P of panels) {
-      const sec = section(bbox2(P.face), P.M);
+      // (a mitred corner's wall: it runs on past the panel)
+      const walls = links.filter((lk) => lk.B === P).flatMap((lk) => zones.filter((z) => z.wall && z.b === lk.b));
+      const sec = section(grown(bbox2(P.face), walls.reduce((m, z) => Math.max(m, z.far), 0)), P.M);
       if (!sec) continue;
+      for (const b of new Set(walls.map((z) => z.b))) intoRunOns(b, true, sec);
       const hole = bop('common', sec, P.face);
       free(sec);
       if (hole) { holes = swap(holes, bop('fuse', holes, hole)); if (hole !== holes) free(hole); }
@@ -1726,7 +1829,11 @@ export function cutSheet(sheet, tool) {
       const endOf = (side) => !!(side?.joint && String(side.key).includes('|end-'));
       const dA0 = open && endOf(lk.A) ? da : 0, dA1 = open && endOf(lk.B) ? da : 0;
       const ax0 = [b.p0[0], b.p0[1], axisZ(b, t)], axd = [b.e[0], b.e[1], 0], sg = bendSign(b);
-      const line = R.makeLine(P3(a2(b.p0, m2(b.e, -ext)), t / 2), P3(a2(b.p0, m2(b.e, b.w + ext)), t / 2));
+      // (and as far as the bend runs on into a closed corner)
+      const run = zones.filter((z) => z.b === b && !z.wall).map((z) => bbox2(z.face)).flatMap((bb) => [bb.min, bb.max]).map((q) => d2(s2(q, b.p0), b.e));
+      const e0 = run.length ? Math.min(-ext, ...run) : -ext, e1 = run.length ? Math.max(b.w + ext, ...run) : b.w + ext;
+      const own = run.length ? rectFace(a2(b.p0, m2(b.e, -ext)), b.e, b.d, b.w + 2 * ext, b.ba) : null;
+      const line = R.makeLine(P3(a2(b.p0, m2(b.e, e0)), t / 2), P3(a2(b.p0, m2(b.e, e1)), t / 2));
       const surf0 = revolveEdge(line, ax0, axd, (sg * (b.ang + dA0 + dA1) * 180) / Math.PI);
       const surf = surf0 && dA0 ? applyM(surf0, rotM(ax0, axd, -sg * dA0)) : surf0;
       const foot = surf ? bop('common', surf, local) : null;
@@ -1756,16 +1863,103 @@ export function cutSheet(sheet, tool) {
           if (island) { const h2 = bop('cut', hole, island); free(island); if (h2 !== hole) { free(hole); hole = h2; } }
         }
         free(face);
+        // (the part over the bend itself is a hole in the region; the rest belongs to the run-on)
+        if (hole && own) { intoRunOns(b, false, hole); const h2 = bop('common', hole, own); if (h2 !== hole) free(hole); hole = h2; }
         if (hole) { holes = swap(holes, bop('fuse', holes, hole)); if (hole !== holes) free(hole); }
       }
-      free(foot);
+      free(foot, own);
     }
   }
-  if (!holes) return { sheet, hit: false };
-  const region = bop('cut', sheet.region, holes);
+  free(...zones.map((z) => z.face));
+  if (!holes && !hitCorner) return { sheet, hit: false };
+  const region = holes ? bop('cut', sheet.region, holes) : sheet.region;
   free(holes);
   if (!region) throw new Error('The cut removes the whole sheet');
-  return { sheet: { ...sheet, region }, hit: true };
+  const out = { ...sheet, region, ...(hitCorner ? { cornerCuts } : {}) };
+  // (cut into pieces: where each one is, folded, before the cut)
+  const apart = partsOf(region);
+  if (apart.length > 1) {
+    const { panels, panelNear } = fold(sheet), loose = [];
+    for (const faces of apart) for (const P of panels) {
+      const on = faces.map((f) => bop('common', f, P.face)).find((x) => x && areaOf(x) > 1e-6);
+      if (!on) continue;
+      const pt = insidePoint(on, midOf(on));
+      loose.push({ pt, M: panelNear(pt).M });
+    }
+    out.loose = loose;
+  }
+  return { sheet: out, hit: true };
+}
+const midOf = (shape) => { const b = bbox2(shape); return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2]; };
+// A region's faces in groups that touch: one group for a sheet in one piece.
+function partsOf(region) {
+  const groups = [];
+  for (const f of facesOf(region)) {
+    const near = groups.filter((g) => g.some((x) => { const q = new R.DistanceQuery(x); try { return q.distanceTo(f) < 1e-5; } finally { q.delete?.(); } }));
+    for (const g of near) groups.splice(groups.indexOf(g), 1);
+    groups.push([f, ...near.flat()]);
+  }
+  return groups;
+}
+// A sheet that cuts have taken apart, as a sheet for each piece (the biggest first), each folded where it was; [sheet]
+// when it is in one piece, unbent (folding it again takes it apart), lofted, or a converted bend lies in two of them.
+export function splitSheet(sheet) {
+  if (sheet.lofted || sheet.flat || facesOf(sheet.region).length < 2) return [sheet];
+  const apart = partsOf(sheet.region);
+  if (apart.length < 2) return [sheet];
+  const { panels } = fold(sheet), W = frameM(sheet.frame), t = sheet.t;
+  const shared = (faces, z) => faces.reduce((a, f) => { const x = bop('common', f, z), v = areaOf(x); if (x !== f && x !== z) free(x); return a + v; }, 0);
+  const area = (faces) => faces.reduce((a, f) => a + R.measureArea(f), 0);
+  apart.sort((p, q) => area(q) - area(p));
+  // which piece each end of a bend is in (a corner's run-on goes with it)
+  const reach = (faces, b) => {
+    const z = stripFace(b), xs = faces.flatMap((f) => facesOf(bop('common', f, z))).flatMap((f) => { const bb = bbox2(f); return [bb.min[0], bb.max[0]].flatMap((x) => [bb.min[1], bb.max[1]].map((y) => d2(s2([x, y], b.p0), b.e))); });
+    return xs.length ? [Math.min(...xs), Math.max(...xs)] : [Infinity, -Infinity];
+  };
+  const out = [];
+  for (const faces of apart) {
+    const bends = [];
+    for (const b of sheet.bends) {
+      const a = shared(faces, b.zone || stripFace(b));
+      if (!(a > 1e-6)) continue;
+      if (b.zone && a < areaOf(b.zone) * (1 - 1e-6)) return [sheet];
+      bends.push(b);
+    }
+    const has = (id) => bends.find((b) => b.id === id);
+    const corners = (sheet.corners || []).filter((c) => {
+      const A = has(c.a), B = has(c.b), pair = A && B && cornerPairs({ bends: [A, B], t }, c.type === 'any')[0];
+      return pair && [A, B].every((b) => {
+        const atEnd = d2(s2(pair.X, b.p0), b.e) > b.w / 2, k = atEnd ? 1 : 0, own = reach(faces, b)[k];
+        return apart.every((o) => o === faces || (atEnd ? reach(o, b)[k] < own : reach(o, b)[k] > own));
+      });
+    });
+    let region = null;
+    for (const f of faces) region = bop('fuse', region, f);
+    // the piece's own fixed panel: the sheet's, or its biggest, its frame then where that was
+    const mine = panels.map((P) => ({ P, a: shared(faces, P.face) })).filter((x) => x.a > 1e-6).sort((p, q) => q.a - p.a);
+    if (!mine.length) return [sheet];
+    const root = (sheet.rootPt && faceAt(faces, sheet.rootPt) && mine.find(({ P }) => faceAt([P.face], sheet.rootPt))) || mine[0];
+    const rootPt = faceAt([root.P.face], sheet.rootPt || [NaN, NaN]) ? sheet.rootPt : insidePoint(root.P.face, midOf(root.P.face));
+    const one = { ...sheet, region, bends, corners, rootPt, frame: root.P.M === IDENT ? sheet.frame : frameOfM(mulM(W, root.P.M)) };
+    delete one.loose;
+    if (sheet.forms) one.forms = sheet.forms.filter((f) => (f.kind === 'gusset' ? has(f.bend) && (([x0, x1]) => f.s > x0 && f.s < x1)(reach(faces, has(f.bend))) : faces.some((x) => distTo(x, P3(f.q || f.poly[0])) <= (f.rPre || 0) + 1e-4)));
+    // (a mitred wall's run-on past a cut right through the wall: it went with the piece above, whose end is square)
+    if (corners.some((c) => c.type === 'butt')) {
+      const cuts = [...(sheet.cornerCuts || [])];
+      for (const z of runOnZones(one).filter((x) => x.wall)) {
+        let rest = z.face;
+        for (const g of cornerCutsOf(sheet, z.b, true)) rest = rest && bop('cut', rest, g);
+        const side = Math.sign(z.b.w / 2 - d2(s2(midOf(z.face), z.b.p0), z.b.e));
+        for (const f of facesOf(rest)) {
+          const beside = f.clone().translate([z.b.e[0] * side * 0.05, z.b.e[1] * side * 0.05, 0]);
+          if (!(shared(faces, beside) > 1e-6)) cuts.push({ bend: z.b.id, wall: true, face: f });
+        }
+      }
+      if (cuts.length) one.cornerCuts = cuts;
+    }
+    out.push(one);
+  }
+  return out;
 }
 // A developed sheet cut: its body cut, and unrolled again from the same face (found by a point kept on it), so the
 // hole is in the flat pattern too. The sheet's frame carries on from the old one.
@@ -2036,12 +2230,15 @@ export function flatRegion(sheet) {
   const cs = (sheet.corners || []).filter((c) => c.type !== 'butt' && c.bend !== 'mitre');
   const tr = (sheet.corners || []).filter((c) => c.treat), patched = (sheet.reliefs || []).filter((r) => r.patched);
   if ((!cs.length && !tr.length && !patched.length) || !sheet.region) return sheet.region;
-  const key = `${sheet.t}|${JSON.stringify(cs)}|${JSON.stringify(tr)}|${(sheet.reliefs || []).map((r) => (r.patched ? 1 : 0)).join('')}`;
+  const key = `${sheet.t}|${JSON.stringify(cs)}|${JSON.stringify(tr)}|${(sheet.reliefs || []).map((r) => (r.patched ? 1 : 0)).join('')}|${(sheet.cornerCuts || []).map((c) => c.bend + c.wall + c.face.serialize()).join('|')}`;
   let m = flatCache.get(sheet.region);
   if (!m) flatCache.set(sheet.region, (m = new Map()));
   if (m.has(key)) return m.get(key);
   const t = sheet.t;
   let region = sheet.region;
+  // (a run-on less the cuts made through it)
+  const left = (bd, face) => { for (const g of face ? cornerCutsOf(sheet, bd) : []) face = face && bop('cut', face, g); return face; };
+  const join = (r, bd, face) => { const f = left(bd, face); return f && areaOf(f) > 1e-9 ? bop('fuse', r, f) : r; };
   for (const c of cs) {
     const A = sheet.bends.find((b) => b.id === c.a), B = sheet.bends.find((b) => b.id === c.b);
     if (!A || !B) continue;
@@ -2053,13 +2250,21 @@ export function flatRegion(sheet) {
     // an angled corner: each bend's run-on up to its line, and where the line is before the bend's end, cut back
     if (c.type === 'any') {
       try {
+        // (at a corner sharper than 90° the two bends' strips overlap past the corner point: what is cut off one bend's
+        // end there is given back where the other bend has it)
+        const kept = [], before = next;
         for (const bd of [A, B]) {
           const line = c.lines?.[bd.id];
           if (!line) continue;
           const { face: beyond, pt, far } = vcutFlatBeyond(bd, t, pair.X, 0, 0, 0, line), lo = Math.min(0, ...line) - t;
-          next = bop('fuse', next, bop('cut', polyFace([pt(0, 0), pt(far, 0), pt(far, bd.ba), pt(0, bd.ba)]), beyond));
-          if (lo < -t) next = bop('cut', next, bop('common', beyond, polyFace([pt(lo, 0), pt(0, 0), pt(0, bd.ba), pt(lo, bd.ba)])));
+          next = join(next, bd, bop('cut', polyFace([pt(0, 0), pt(far, 0), pt(far, bd.ba), pt(0, bd.ba)]), beyond));
+          if (lo < -t) {
+            const end = polyFace([pt(lo, 0), pt(0, 0), pt(0, bd.ba), pt(lo, bd.ba)]);
+            next = bop('cut', next, bop('common', beyond, end));
+            kept.push(bop('cut', end, beyond));
+          }
         }
+        for (const k of kept) { const f = k && bop('common', k, before); if (f && areaOf(f) > 1e-9) next = bop('fuse', next, f); }
         if (next) region = next;
       } catch { /* keep the region without this corner */ }
       continue;
@@ -2070,7 +2275,7 @@ export function flatRegion(sheet) {
         const { face: beyond, pt, far } = vcutFlatBeyond(bd, t, pair.X, top, mid, h);
         // the run-on (past the bend's end, up to the V line) and the set-back (before its end)
         const runOn = bop('cut', polyFace([pt(0, 0), pt(far, 0), pt(far, bd.ba), pt(0, bd.ba)]), beyond);
-        next = bop('fuse', next, runOn);
+        next = join(next, bd, runOn);
         if (h > 0) next = bop('cut', next, bop('common', beyond, polyFace([pt(-2 * h, 0), pt(0, 0), pt(0, bd.ba), pt(-2 * h, bd.ba)])));
       }
       // the round at the corner point, out of the panel the two bends start from
@@ -2835,7 +3040,7 @@ function nearestMeet(A, B, P) {
 // rises, from the top of its first bend on, every segment)
 export function addProfileFlanges(sheet, edges, segs, { R, position = 'inside', flip = false, gap = 0.1, relief, chainTrim = null, mitres = null, cornerType = 'overlap' } = {}) {
   if (!segs.length) throw new Error('The profile needs at least one segment');
-  let out = sheet, cur = edges, prevUp = null, first = null, mitrePlanes = [];
+  let out = sheet, cur = edges, prevUp = null, first = null, mitrePlanes = [], prev = [];
   segs.forEach((sg, k) => {
     if (!(sg.L > 0)) throw new Error(`Segment ${k + 1}: the length must be greater than zero`);
     const ang = Math.abs(sg.ang);
@@ -2844,6 +3049,9 @@ export function addProfileFlanges(sheet, edges, segs, { R, position = 'inside', 
     // later segments: on the top face of the last flange's far edge, folding on round the same way
     // (a positive angle) or back (negative)
     const up = k === 0 ? null : sg.ang >= 0 ? prevUp : !prevUp;
+    // (the walls run on to the mitre past the ends of their bends: there too they end at the next fold's bend line, or
+    // the run-on would stand up past the fold as a tab, with a relief cut beside it)
+    if (k > 0 && gap != null) out = trimRunOns(out, prev, ang);
     // (later segments: the outer face on the edge, so every length is to the outside of its bends)
     out = addFlanges(out, cur, { length: sg.L, lengthRef: 'outer', angle: ang, position: k ? 'inside' : position, offset: 0, R, flip: k ? !up : flip, relief, ...(k === 0 && chainTrim ? { chainTrim } : {}) });
     const added = out.bends.slice(before);
@@ -2863,12 +3071,14 @@ export function addProfileFlanges(sheet, edges, segs, { R, position = 'inside', 
     if (k === segs.length - 1) return;
     // the far edges of the new flanges (their top face), in model coordinates
     const t = out.t, W = frameM(out.frame), { panelAt } = fold(out);
+    prev = [];
     cur = added.map((b) => {
       const h = sg.L - setback(b.ang, b.R + t);
       const f0 = a2(b.p0, m2(b.d, b.ba + h)), f1 = a2(f0, m2(b.e, b.w));
       const P = panelAt(a2(m2(a2(f0, f1), 0.5), m2(b.d, -Math.min(1e-2, h / 4))));
       if (!P) throw new Error(`Segment ${k + 2} cannot be placed on the flange before it`);
       const M = mulM(W, P.M);
+      prev.push({ b, top: f0, h, face: P.face, R });
       return { a: apM(M, [f0[0], f0[1], t]), b: apM(M, [f1[0], f1[1], t]) };
     });
   });
@@ -2903,6 +3113,26 @@ export function addProfileFlanges(sheet, edges, segs, { R, position = 'inside', 
     }
   }
   return out;
+}
+
+// A miter flange's walls (prev: { b their bend, top the flat start of their far edge, h their height, face, R }) cut
+// back, past both ends of their bends, to where the next fold (ang °) starts.
+function trimRunOns(sheet, prev, ang) {
+  const { t } = sheet;
+  let region = sheet.region;
+  for (const { b, top, h, face, R: R0 } of prev) {
+    const dt = Math.min(setback((ang * Math.PI) / 180, (R0 > 0 ? R0 : sheet.R) + t), h), bb = bbox2(face);
+    const L = bb.max[0] - bb.min[0] + bb.max[1] - bb.min[1] + t, from = a2(top, m2(b.d, -dt));
+    // (only this wall's own metal: another flange may lie beside it in the flat)
+    for (const x of [-L, b.w]) {
+      const over = bop('common', face, rectFace(a2(from, m2(b.e, x)), b.e, b.d, L, dt + t));
+      if (!over) continue;
+      const next = bop('cut', region, over);
+      free(over);
+      if (next) region = next;
+    }
+  }
+  return region === sheet.region ? sheet : { ...sheet, region };
 }
 
 // ------------------------------------------------------------ sheet metal check
@@ -3391,6 +3621,64 @@ export function breakCorners(sheet, { points = [], type = 'round', size }) {
   for (const { z, own } of zones) if (own) free(z);
   if (!n) throw new Error(small ? `The ${type === 'chamfer' ? 'chamfer' : 'radius'} is too big for the corners' edges` : 'There are no outside corners there to break (corners at a bend are left as they are)');
   return { ...sheet, region: bop('cut', region, cutter), broken: n, tooSmall: small };
+}
+
+// A fillet or chamfer on corner edges of the sheet (the short edges through its thickness), made in the flat, so the
+// flat pattern has it and the part folds with it. edges: [{ a, b, size }] in model coordinates. Outside corners are cut
+// off, inside ones filled in, each up to the whole of the straight edges beside it. Returns the sheet, or { why } when
+// that can't be done (then it is an ordinary fillet of the folded body, which the flat pattern doesn't have).
+export function blendCorners(sheet, edges, type) {
+  if (sheet.lofted) return { why: 'a lofted bend\'s corners can\'t be changed in its flat pattern' };
+  if (sheet.flat) return { why: 'the part is unbent' };
+  const { panels } = fold(sheet), W = frameM(sheet.frame), t = sheet.t, tol = Math.max(1e-4, t * 1e-3);
+  const at = [];
+  for (const ed of edges) {
+    let q = null;
+    for (const P of panels) {
+      const L = invM(mulM(W, P.M)), a = apM(L, ed.a), b = apM(L, ed.b);
+      if (l2(s2(a, b)) > tol || Math.abs(Math.abs(a[2] - b[2]) - t) > tol || Math.abs(Math.min(a[2], b[2])) > tol) continue;
+      if (!faceAt([P.face], [a[0], a[1]], 1e-6)) continue;
+      q = [a[0], a[1]];
+      break;
+    }
+    if (!q) return { why: 'only corners through the thickness of the sheet can be carried into it' };
+    at.push({ q, size: ed.size });
+  }
+  // each corner's two straight edges, in the outline of the region (as the flat is cut)
+  const region = sheet.region, fs = facesOf(region), near = (p, q) => l2(s2(p, q)) < tol;
+  for (const c of at) c.ends = [];
+  for (const f of fs) for (const w of [f.clone().outerWire(), ...f.clone().innerWires()]) for (const e of w.edges) {
+    const [p, r] = [edgePts(e, 1)[0], edgePts(e, 1).at(-1)];
+    for (const c of at) for (const [x, o] of [[p, r], [r, p]]) if (near(x, c.q)) c.ends.push(e.geomType === 'LINE' ? { q: [x[0], x[1]], o: [o[0], o[1]] } : null);
+  }
+  const zones = sheet.bends.map((b) => zoneOf(b)), used = [];
+  try {
+    let off = null, on = null;
+    for (const c of at) {
+      if (c.ends.length !== 2 || c.ends.some((x) => !x)) return { why: 'the corner is not between two straight edges of the flat pattern' };
+      const V = c.ends[0].q, [a, b] = c.ends.map((x) => u2(s2(x.o, V))), lens = c.ends.map((x) => l2(s2(x.o, V)));
+      const th = Math.acos(Math.max(-1, Math.min(1, d2(a, b))));
+      if (th < 1e-3 || th > Math.PI - 1e-3) return { why: 'the two edges of the corner run straight on' };
+      const d = type === 'chamfer' ? c.size : c.size / Math.tan(th / 2), bis = u2(a2(a, b)), pa = a2(V, m2(a, d)), pb = a2(V, m2(b, d));
+      // (two corners sharing an edge: together no longer than it)
+      for (const [k, dir] of [[0, a], [1, b]]) {
+        const other = used.find((x) => near(x.V, c.ends[k].o) && Math.abs(d2(x.a, dir) + 1) < 1e-6 || near(x.V, c.ends[k].o) && Math.abs(d2(x.b, dir) + 1) < 1e-6);
+        if (d + (other?.d || 0) > lens[k] + 1e-9) return { why: 'it is longer than the straight edges beside the corner' };
+      }
+      used.push({ V, a, b, d });
+      const eps = Math.max(1e-4, Math.min(...lens, d) * 1e-3), outside = !!faceAt(fs, a2(V, m2(bis, eps)), 1e-9);
+      let c1 = polyFace([V, pa, pb]);
+      if (type !== 'chamfer') { const disc = circleFace(a2(V, m2(bis, c.size / Math.sin(th / 2))), c.size), r = bop('cut', c1, disc); free(c1, disc); c1 = r; }
+      if (!c1) return { why: 'the corner could not be made in the flat pattern' };
+      // (a bend's own metal: a corner there is formed with the bend)
+      if (zones.some(({ z }) => { const x = bop('common', z, c1), hit = x && areaOf(x) > 1e-7; free(x); return hit; })) return { why: 'it reaches into a bend' };
+      if (outside) off = off ? bop('fuse', off, c1) : c1; else on = on ? bop('fuse', on, c1) : c1;
+    }
+    let out = region;
+    if (off) out = bop('cut', out, off);
+    if (on && out) out = bop('fuse', out, on);
+    return out ? { ...sheet, region: out } : { why: 'nothing would be left of the sheet' };
+  } finally { for (const { z, own } of zones) if (own) free(z); }
 }
 
 // Cross breaks: an X across each picked flat face (corner to corner of a four-sided face, otherwise across
@@ -4658,7 +4946,12 @@ function fitArcs(pts, tg, tol) {
   };
   const a = mergeRuns(byBiarcs), b = mergeRuns(out);
   const arcsIn = (list) => list.filter((s) => s.kind === 'arc').length;
-  return arcsIn(b) < arcsIn(a) ? b : a;
+  // (the greedy fit only where its last arc also leaves in the curve's own direction at the end: it is only held to
+  // the points, so it can end a little off line, and where the curve meets a drawn arc (a blade's skin running into
+  // its nose bend) that reads as a sharp corner and gets a bend of its own; the arc pairs meet every tangent)
+  const nl = b[b.length - 1];
+  const endsTrue = !nl || d2(endTangent(nl), tg[last]) > Math.cos((0.02 * Math.PI) / 180);
+  return endsTrue && arcsIn(b) < arcsIn(a) ? b : a;
 }
 
 // faces: planar faces of one side of the sheet ({ face (replicad Face), n (unit normal pointing

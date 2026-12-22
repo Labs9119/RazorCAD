@@ -1063,3 +1063,9 @@
 1063|Material de la pieza
 1064|El lado ancho queda vertical (en un croquis en un plano vertical, queda en ese plano). Girar el perfil 90° lo gira, por ejemplo para montantes de pared.
 1065|Trabajos en madera
+1066|Más opciones
+1067|Cambiado:
+1068|Material y apariencia
+1069|Longitud y desfase
+1070|Brida
+1071|Definir como alzado

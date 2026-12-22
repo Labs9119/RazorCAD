@@ -4325,13 +4325,18 @@ class App {
   // Double-click on the model: the sizes of the feature that made the face there (its own values that are
   // dimensions, and its sketch's dimensions), in a small box by the cursor to type new ones into
   async quickDimsAt(e) {
-    const fh = this.faceAt(e);
-    if (!fh) return;
-    const gi = fh.hit.face, at = M.rollbackIndex(this.doc);
+    const fh = this.faceAt(e), f = fh && await this.featureOfFace(fh.hit.face);
+    if (f) this.ui.showQuickDims(f, e.clientX, e.clientY);
+  }
+
+  // The feature that made a face of the model as it is (the last one that did), or null
+  async featureOfFace(gi) {
+    const at = M.rollbackIndex(this.doc);
     for (const f of this.doc.features.slice(0, at).reverse()) {
       if (f.suppressed || ['sketch', 'sketch3d', 'plane', 'axis', 'point'].includes(f.type)) continue;
-      if ((await this.featureFaces(f.id)).includes(gi)) { this.ui.showQuickDims(f, e.clientX, e.clientY); return; }
+      if ((await this.featureFaces(f.id)).includes(gi)) return f;
     }
+    return null;
   }
 
   faceAt(e) {
@@ -4912,38 +4917,55 @@ class App {
         : [{ face: sel.face, p: sel.point || sel.face.center.toArray(), bi: sel.body ?? vp.faceBody[sel.face.index] }];
       const selBodies = this.selectedBodyIds();
       const p = this.pm || selFaces || selBodies.length ? null : this.pickEntity(e);
-      const bodyItems = (bi) => {
+      // (a feature's panel open: accept it or give it up)
+      if (this.pm?.kind === 'feature') items.push({ label: 'OK', icon: 'ok', key: 'Enter', action: () => this.okPM() }, { label: 'Cancel', icon: 'cancel', key: 'Esc', action: () => this.cancelPM() }, 'sep');
+      // (faces: more to put under Appearance and Export, those of the faces clicked)
+      const bodyItems = (bi, looks = [], out = []) => {
         const b = this.result.bodies?.[bi];
         return b ? [
-          { label: `Body Properties… (${b.name})`, icon: 'body', action: () => this.ui.showBodyProps(b.id) },
-          ...(b.kind === 'surface' ? [] : [{ label: 'Edit Material…', icon: 'material', action: () => this.ui.showMaterial([b.id]) }]),
           { label: b.kind === 'surface' ? 'Hide Surface' : 'Hide Body', icon: 'hide', action: () => this.setBodyHidden(b.id, true) },
           this.transparencyItem([b.id]),
           { label: 'Isolate', icon: 'isolate', action: () => this.isolateBodies([b.id]) },
-          { label: 'Body Appearance…', icon: 'appearance', action: () => this.startAppearance({ bodies: [b.id] }) },
           { label: b.kind === 'surface' ? 'Move/Copy Surface…' : 'Move/Copy Body…', icon: 'moveBody', action: () => this.startFeatureOnBody('moveBody', b.id) },
           ...(b.kind === 'surface' ? [{ label: 'Convert to Solid…', icon: 'surfSolid', action: () => this.startFeatureOnBody('surfSolid', b.id) }, { label: 'Repair Mesh…', icon: 'meshRepair', action: () => this.startFeatureOnBody('meshRepair', b.id) }] : []),
-          ...(b.sheet ? [
-            { label: 'View Flat Pattern', icon: 'smFlatten', action: () => this.toggleFlatten(b.id) },
-            { label: 'Export Flat Pattern as DXF…', icon: 'dxf', action: () => this.exportSheetDXF(b.id) },
-          ] : []),
-          { label: 'Export Body as STEP…', icon: 'step', action: () => this.exportBodySTEP(b.id) },
+          { label: `Body Properties… (${b.name})`, icon: 'body', action: () => this.ui.showBodyProps(b.id) },
+          { label: 'Material and Appearance', icon: 'appearance', items: [...(b.kind === 'surface' ? [] : [{ label: 'Edit Material…', icon: 'material', action: () => this.ui.showMaterial([b.id]) }, 'sep']), ...looks, { label: 'Body Appearance…', icon: 'appearance', action: () => this.startAppearance({ bodies: [b.id] }) }, { label: 'Part Appearance…', icon: 'appearance', action: () => this.startAppearance({ target: 'part' }) }] },
+          { label: 'Export', icon: 'step', items: [
+            ...out,
+            ...(b.sheet ? [{ label: 'Export Flat Pattern as DXF…', icon: 'dxf', action: () => this.exportSheetDXF(b.id) }] : []),
+            { label: 'Export Body as STEP…', icon: 'step', action: () => this.exportBodySTEP(b.id) },
+          ] },
         ] : [];
       };
+      const start = (type, label, ic = type) => ({ label, icon: ic, action: () => this.startFeature(type) });
+      // the sheet metal tools for what was clicked: a flange on an edge (or, from a face, on the edges picked next)
+      const sheetItems = (b, more = []) => (b?.sheet && !b.sheet.stale ? [
+        start('smFlange', 'Edge Flange…'), start('smProfileFlange', 'Miter Flange…'), start('smHem', 'Hem…'), ...more,
+        { label: 'View Flat Pattern', icon: 'smFlatten', action: () => this.toggleFlatten(b.id) }, 'sep',
+      ] : []);
       // (faces: [{ face, p, bi }], one or several)
       const faceItems = (faces) => {
         const one = faces.length === 1, { face, p: fp } = faces[0];
-        items.push({ label: one ? 'Face Appearance…' : `Face Appearance… (${faces.length} faces)`, icon: 'appearance', action: () => this.startAppearance({ faces: faces.map((x) => ({ p: x.p, ...(x.face.planar ? { n: x.face.normal.toArray() } : {}), b: this.result.bodies?.[x.bi]?.id })) }) });
-        items.push({ label: 'Part Appearance…', icon: 'appearance', action: () => this.startAppearance({ target: 'part' }) });
+        const bis = [...new Set(faces.map((x) => x.bi))].filter((bi) => this.result.bodies?.[bi]);
+        const b = bis.length === 1 ? this.result.bodies[bis[0]] : null;
+        if (one) {
+          // the feature that made the face, named once the kernel has found it
+          const made = this.featureOfFace(face.index), sketchOf = made.then((f) => (f?.sketch && M.findFeature(this.doc, f.sketch)?.type === 'sketch' ? f.sketch : null));
+          items.push(
+            { label: 'Edit Feature', icon: 'edit', later: made.then((f) => f && { label: `Edit ${f.name}` }), action: async () => { const f = await made; if (f) this.editFeature(f.id); else this.toast('No feature of this part made that face', true); } },
+            { label: 'Edit Sketch', icon: 'sketch', disabled: true, later: sketchOf.then((id) => id && { label: 'Edit Sketch' }), action: async () => { const id = await sketchOf; if (id) this.editSketch(id); } }, 'sep');
+        }
         if (one && face.planar) {
           items.push({ label: 'Sketch', icon: 'sketch', action: () => this.createSketchOn(this.faceSketchPlane(face, fp)) });
-          items.push({ label: 'Normal To', icon: 'normalTo', action: () => this.viewport.normalTo(this.faceFrame(face)) });
-          items.push({ label: 'Export Face as DXF…', icon: 'dxf', action: () => this.exportFaceDXF() });
+          items.push({ label: 'Normal To', icon: 'normalTo', action: () => this.viewport.normalTo(this.faceFrame(face)) }, 'sep');
         }
+        items.push(...sheetItems(b, one && face.planar ? [start('smBreakCorner', 'Break Corner…'), start('smUnfold', 'Unbend…')] : []));
         items.push({ label: 'Fillet…', icon: 'fillet', action: () => this.startFeature('fillet') });
         items.push({ label: 'Chamfer…', icon: 'chamfer', action: () => this.startFeature('chamfer') });
-        const bis = [...new Set(faces.map((x) => x.bi))].filter((bi) => this.result.bodies?.[bi]);
-        items.push('sep', ...(bis.length > 1 ? this.bodiesMenuItems(bis.map((bi) => this.result.bodies[bi].id)) : bodyItems(bis[0])), 'sep');
+        if (b?.kind !== 'surface' && one && face.planar) items.push(start('hole', 'Hole…'));
+        const looks = [{ label: one ? 'Face Appearance…' : `Face Appearance… (${faces.length} faces)`, icon: 'appearance', action: () => this.startAppearance({ faces: faces.map((x) => ({ p: x.p, ...(x.face.planar ? { n: x.face.normal.toArray() } : {}), b: this.result.bodies?.[x.bi]?.id })) }) }];
+        const out = one && face.planar ? [{ label: 'Export Face as DXF…', icon: 'dxf', action: () => this.exportFaceDXF() }] : [];
+        items.push('sep', ...(bis.length > 1 ? [...looks, ...this.bodiesMenuItems(bis.map((bi) => this.result.bodies[bi].id))] : bodyItems(bis[0], looks, out)), 'sep');
       };
       if (selFaces) faceItems(selFaces);
       else if (selBodies.length) items.push(...(selBodies.length > 1 ? this.bodiesMenuItems(selBodies) : bodyItems(vp.bodyIndexOf(selBodies[0]))), 'sep');
@@ -4957,6 +4979,7 @@ class App {
       } else if (p?.kind === 'edge') {
         const bi = vp.edgeBody[p.index];
         this.select({ kind: 'edge', index: p.index, p: p.edge.mid, body: bi });
+        items.push(...sheetItems(this.result.bodies?.[bi]));
         items.push({ label: 'Fillet…', icon: 'fillet', action: () => this.startFeature('fillet') });
         items.push({ label: 'Chamfer…', icon: 'chamfer', action: () => this.startFeature('chamfer') });
         items.push({ label: 'Reference Axis', icon: 'axis', action: () => this.startFeature('axis') });
@@ -4971,13 +4994,16 @@ class App {
         items.push('sep');
       }
       items.push({ label: 'Zoom to Fit', icon: 'zoomfit', key: 'F', action: () => this.viewport.zoomToFit() });
-      for (const [l, v] of [['Front', 'front'], ['Top', 'top'], ['Right', 'right'], ['Isometric', 'iso']]) items.push({ label: l, icon: 'views', action: () => this.viewport.setStandardView(v) });
-      items.push(...this.frontViewItems());
-      items.push('sep');
-      items.push({ label: this.showHiddenMode ? 'Done Showing Hidden Bodies' : 'Show Hidden Bodies', icon: 'hiddenBodies', action: () => this.toggleShowHidden(), disabled: !this.showHiddenMode && !(this.result?.bodies || []).some((b) => this.isBodyHidden(b.id)) });
-      if (this.isolated) items.push({ label: 'Exit Isolate', icon: 'isolate', action: () => this.exitIsolate() });
+      items.push({ label: 'View', icon: 'views', items: [
+        ...[['Front', 'front'], ['Top', 'top'], ['Right', 'right'], ['Isometric', 'iso']].map(([l, v]) => ({ label: l, icon: 'views', action: () => this.viewport.setStandardView(v) })),
+        'sep', ...this.frontViewItems(), 'sep',
+        ...(this.showHiddenMode ? [] : [{ label: 'Show Hidden Bodies', icon: 'hiddenBodies', action: () => this.toggleShowHidden(), disabled: !(this.result?.bodies || []).some((b) => this.isBodyHidden(b.id)) }]),
+        { label: (this.showPlanes ? 'Hide' : 'Show') + ' Planes', icon: 'eye', action: () => this.togglePlanes() },
+      ] });
       items.push({ label: 'Measure', icon: 'measure', action: () => this.startMeasure() });
-      items.push({ label: (this.showPlanes ? 'Hide' : 'Show') + ' Planes', icon: 'eye', action: () => this.togglePlanes() });
+      // (what the view is in, to leave it)
+      if (this.showHiddenMode) items.push({ label: 'Done Showing Hidden Bodies', icon: 'hiddenBodies', action: () => this.toggleShowHidden() });
+      if (this.isolated) items.push({ label: 'Exit Isolate', icon: 'isolate', action: () => this.exitIsolate() });
     }
     this.ui.showContext(e.clientX, e.clientY, items);
   }
@@ -5817,11 +5843,39 @@ class App {
   }
 
   // Where Used: the open assemblies and drawings using this part (or assembly), and those in its folder (desktop).
+  // Collect Files for a part: the part (as it is now) copied into a folder, its name given a prefix / suffix if asked,
+  // with its drawings (open, or in its folder and those under it) pointed at the copy and, if asked, each as a PDF.
+  // The part open here is left as it is. Returns the files written ([{ name, path }]), or null.
+  async collectFiles(opts = null) {
+    if (this.mode === 'sketch') this.exitSketch(true);
+    if (this.mode === 'sketch3d') this.exitSketch3D(true);
+    const { collectPlan, writeDrawings, collectSummary, copyPaths, relinkCopy } = await import('./collect.js');
+    const item = { kind: 'part', name: this.filePath ? M.fileStem(this.filePath) : this.doc.name || 'Part', ext: '.rcad', from: this.filePath || null, custom: null };
+    const v = await collectPlan(this, [item], opts, 'The part is copied, with its drawings, into the folder (to send it on, or to start a variant of it). Drawings are found open here or in the part\'s folder and the folders under it. Give the names something before or after them, or type a name of its own for any file.');
+    if (!v) return null;
+    const { folder } = v, out = [], doc = JSON.parse(JSON.stringify(this.doc));
+    let dr = null, cut = 0;
+    try {
+      await this.withProgress('Collect Files…', async () => {
+        const name = item.final + '.rcad';
+        doc.name = item.final;
+        cut = relinkCopy(doc, item.from, copyPaths([item], folder), folder);
+        const path = await platform.saveInto(folder, name, new TextEncoder().encode(M.docJSON(doc, null, 0)));
+        if (!path) throw new Error(`${name} could not be written`);
+        out.push({ name, path });
+        if (v.drawings.length) dr = await writeDrawings(this, { folder, drawings: v.drawings, copies: item.from ? [{ from: item.from, to: path, doc }] : [], out, pdfs: v.pdfs });
+      });
+    } catch (e) { this.toast('Collect Files failed: ' + e.message, true); return null; }
+    this.status(collectSummary(out, dr, folder, cut));
+    return out;
+  }
+
   async whereUsed() {
     const t = this.tabs[this.tabIndex], path = this.mode === 'drawing' ? this.drawing?.filePath : this.filePath, doc = this.mode === 'drawing' ? this.drawing?.doc : this.doc;
     const same = (a, b) => a && b && String(a).toLowerCase().replace(/\\/g, '/') === String(b).toLowerCase().replace(/\\/g, '/');
     const usesDoc = (d, depth = 0) => depth < 16 && ((d?.parts || []).some((p) => p.doc === doc || same(p.path, path) || usesDoc(p.doc, depth + 1)) || (d?.models || []).some((m) => m.doc === doc || same(m.path, path)));
-    const open = this.tabs.filter((x) => x !== t && x.kind === 'drawing' && x.drawing && (usesDoc(x.drawing.doc) || [...(x.drawing.live?.values?.() || [])].includes(t))) // (live: parts opened from that assembly).map((x) => ({ name: x.drawing.name || x.drawing.doc?.name || x.drawing.fileName || (x.drawing.doc?.kind === 'assembly' ? 'Assembly' : 'Drawing'), tab: x }));
+    // (live: parts opened from that assembly)
+    const open = this.tabs.filter((x) => x !== t && x.kind === 'drawing' && x.drawing && (usesDoc(x.drawing.doc) || [...(x.drawing.live?.values?.() || [])].includes(t))).map((x) => ({ name: x.drawing.name || x.drawing.doc?.name || x.drawing.fileName || (x.drawing.doc?.kind === 'assembly' ? 'Assembly' : 'Drawing'), tab: x }));
     let files = [];
     if (path) { try { files = await this.withProgress('Looking for where it is used…', () => platform.whereUsed(path)); } catch (e) { this.toast('Where Used: ' + e.message, true); } }
     files = files.filter((f) => !open.some((o) => same(o.tab.drawing.filePath, f.path)));
@@ -5829,7 +5883,7 @@ class App {
     const row = (label, act) => { const r = document.createElement('div'); r.style.cssText = 'display:flex;gap:8px;align-items:center;margin:3px 0'; const s = document.createElement('span'); s.style.flex = '1'; s.textContent = label; const b = document.createElement('button'); b.textContent = 'Open'; b.onclick = act; r.append(s, b); box.appendChild(r); };
     for (const o of open) row(`${o.name} (open)`, () => this.activateTab(this.tabs.indexOf(o.tab)));
     for (const f of files) row(f.name, async () => { try { const x = await platform.openPath(f.path); if (x) await this.openFromFile(x); } catch (e) { this.toast(e.message, true); } });
-    if (!open.length && !files.length) box.innerHTML = `<div class="pm-hint">Not used by an open assembly or drawing${path ? ', nor by one in its folder' : ' (save it to look in its folder too)'}.</div>`;
+    if (!open.length && !files.length) box.innerHTML = `<div class="pm-hint">Not used by an open assembly or drawing${path ? ', nor by one in its folder or the folders round it' : ' (save it to look in its folder too)'}.</div>`;
     else if (!path) box.insertAdjacentHTML('beforeend', '<div class="pm-hint">Save it to look in its folder too.</div>');
     this.ui.modal(`Where Used — ${doc?.name || 'this'}`, 'open', box, [{ label: 'Close', primary: true }]);
     return { open: open.map((o) => o.name), files };

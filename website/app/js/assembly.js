@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { icon } from './icons.js';
 import { platform } from './platform.js';
+import { collectPlan, writeDrawings, collectSummary, copyPaths, relinkCopy } from './collect.js';
 import { materialById, bodyMaterialId, MATERIALS, DEFAULT_BODY_COLOR, docJSON, stripThumbnail, fileStem, isDefaultName, createFeature, insertFeature, newRev, iconFor, newDoc } from './model.js';
 import { STD_TYPES, makeStdPart, fitToHole, fitLength, stdLengths, lengthLabel, setParts, heightOf } from './stdparts.js';
 import { gauss } from './sketch3dmodel.js';
@@ -2915,7 +2916,7 @@ export class AssemblyEditor {
       ...(sub ? [] : [{ label: 'Edit Part', icon: 'edit', action: () => this.editPart(c.id) }]),
       { label: sub ? 'Open Sub-assembly' : 'Open Part', icon: sub ? 'assembly' : 'part', action: () => this.openPart(c.id) },
       ...(sub ? [c.flexible ? { label: 'Make Rigid', icon: 'fix', action: () => this.setFlexible(c.id, false) } : { label: 'Make Flexible', icon: 'float', action: () => this.setFlexible(c.id, true) }] : []),
-      ...(sub ? [] : [{ label: 'Edit in Context…', icon: 'part', action: () => this.editInContext(c.id) }]),
+      ...(sub ? [] : [{ label: 'Edit in Context…', icon: 'editContext', action: () => this.editInContext(c.id) }]),
       { label: 'Mate…', icon: 'mate', action: () => this.startMate() },
       { label: 'Mate to Origin', icon: 'mate', action: () => this.mateToOrigin(c.id) },
       Object.keys(G.STD_PLANES).every((k) => c.planeVis?.[k]) ? { label: 'Hide Its Planes', icon: 'hide', action: () => this.setCompPlaneShown(c, 'all', false) } : { label: 'Show Its Planes', icon: 'plane', action: () => this.setCompPlaneShown(c, 'all', true) },
@@ -3486,20 +3487,35 @@ export class AssemblyEditor {
 
   // Collect Files: the assembly with everything in it (parts and sub-assemblies, as the assembly has them now) copied into
   // one folder, each a file of its own, names given a prefix / suffix if asked; the copied assemblies use the copied
-  // files. The assembly open here is left as it is. Returns the files written ([{ name, path }]), or null.
+  // files. With drawings: the drawings of the assembly and its parts too, using the copies, and with pdfs each of them
+  // as a PDF. The assembly open here is left as it is. Returns the files written ([{ name, path }]), or null.
   async collectFiles(opts = null) {
     const a = this.app;
-    const v = opts || (await a.ui.promptFields('Collect Files', 'save', [
-      { key: 'prefix', label: 'Before each name', type: 'text', value: '' },
-      { key: 'suffix', label: 'After each name', type: 'text', value: '' },
-    ], 'Every part and sub-assembly of the assembly is copied, with the assembly, into the folder you choose next (to send it on, or to start a variant of it).'));
+    const top = JSON.parse(JSON.stringify(this.doc)), out = [], copies = [];
+    // what is written: every part and sub-assembly once (the same document used twice: one file), those inside a
+    // sub-assembly before it, the assembly last
+    const items = [], byKey = new Map();
+    const plan = (doc, depth) => {
+      if (depth > 16) return;
+      for (const p of doc.parts || []) {
+        if (p.libKey || !p.doc) continue;
+        const key = JSON.stringify(p.doc);
+        if (byKey.has(key)) continue;
+        const sub = this.isSub(p);
+        if (sub) plan(p.doc, depth + 1);
+        const it = { kind: sub ? 'assembly' : 'part', name: p.path ? fileStem(p.path) : p.name || p.doc.name || 'Part', ext: sub ? ASM_EXT : '.rcad', from: p.path || null, custom: null };
+        byKey.set(key, it); items.push(it);
+      }
+    };
+    plan(top, 0);
+    const topItem = { kind: 'assembly', name: this.filePath ? fileStem(this.filePath) : this.doc.name || 'Assembly', ext: ASM_EXT, from: this.filePath || null, custom: null };
+    items.push(topItem);
+    const v = await collectPlan(a, items, opts, 'The assembly with every part and sub-assembly in it is copied into the folder (to send it on, or to start a variant of it). Give the names something before or after them, or type a name of its own for any file.');
     if (!v) return null;
-    const folder = v.folder || (await platform.pickFolder());
-    if (!folder) return null;
-    const top = JSON.parse(JSON.stringify(this.doc)), used = new Set(), out = [];
-    const safe = (s) => (String(s || 'Part').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').replace(/^[\s.]+|[\s.]+$/g, '').slice(0, 120) || 'Part');
-    const nameOf = (base, ext) => { let b = safe(`${v.prefix || ''}${base}${v.suffix || ''}`), n = b + ext, k = 2; while (used.has(n.toLowerCase())) n = `${b} (${k++})${ext}`; used.add(n.toLowerCase()); return n; };
-    const written = new Map(); // (the same document used twice: one file)
+    const { folder } = v;
+    let dr = null;
+    const written = new Map(), to = copyPaths(items, folder);
+    let cut = 0;
     const sep = String(folder).includes('\\') ? '\\' : '/';
     const write = async (doc, name) => {
       const path = await platform.saveInto(folder, name, new TextEncoder().encode(docJSON(doc, null, doc.kind === 'assembly' ? 1 : 0)));
@@ -3511,27 +3527,31 @@ export class AssemblyEditor {
       if (depth > 16) return;
       for (const p of doc.parts || []) {
         if (p.libKey || !p.doc) continue;
-        const key = JSON.stringify(p.doc);
+        const key = JSON.stringify(p.doc), it = byKey.get(key);
         if (!written.has(key)) {
-          const sub = this.isSub(p);
-          if (sub) await pack(p.doc, depth + 1);
-          const name = nameOf(p.name || p.doc.name || 'Part', sub ? ASM_EXT : '.rcad');
-          p.doc.name = name.replace(/\.[^.]+$/, '');
-          written.set(key, await write(p.doc, name) || `${folder}${sep}${name}`);
+          if (it.kind === 'assembly') await pack(p.doc, depth + 1);
+          const name = it.final + it.ext;
+          p.doc.name = it.final;
+          cut += relinkCopy(p.doc, p.path || null, to, folder);
+          written.set(key, { path: await write(p.doc, name) || `${folder}${sep}${name}`, doc: p.doc });
         }
-        p.path = written.get(key);
-        p.name = String(p.path).split(/[\\/]/).pop().replace(/\.[^.]+$/, '');
+        const w = written.get(key);
+        if (p.path) copies.push({ from: p.path, to: w.path, doc: w.doc });
+        p.path = w.path;
+        p.doc = w.doc;
+        p.name = it.final;
       }
     };
     try {
       await a.withProgress?.('Collect Files…', async () => {
         await pack(top, 0);
-        const name = nameOf(this.doc.name || 'Assembly', ASM_EXT);
-        top.name = name.replace(/\.[^.]+$/, '');
-        await write(top, name);
+        top.name = topItem.final;
+        const topPath = await write(top, topItem.final + ASM_EXT);
+        if (this.filePath) copies.push({ from: this.filePath, to: topPath, doc: top });
+        if (v.drawings.length) dr = await writeDrawings(a, { folder, drawings: v.drawings, copies, out, pdfs: v.pdfs });
       });
     } catch (e) { a.toast('Collect Files failed: ' + e.message, true); return null; }
-    a.status(`Collect Files: ${out.length} file${out.length === 1 ? '' : 's'} written${platform.desktop ? ` to ${folder}` : ''}.`);
+    a.status(collectSummary(out, dr, folder, cut));
     return out;
   }
 
@@ -3627,7 +3647,7 @@ export class AssemblyEditor {
         { icon: 'part', label: 'New Part', action: () => this.newPartInPlace() },
         { icon: 'sketch', label: 'Layout Sketch', action: () => this.newLayoutSketch() },
         { icon: 'stdParts', label: 'Standard Parts', action: () => this.standardParts() },
-        { icon: 'stdParts', label: 'Fasten All Holes', action: () => this.autoFastenDialog() },
+        { icon: 'fastenHoles', label: 'Fasten All Holes', action: () => this.autoFastenDialog() },
         { icon: 'equations', label: 'Equations', action: () => this.showEquations() },
         { icon: 'asmHole', label: 'Assembly Hole', action: () => this.startAsmFeature('hole'), active: this.holeTool?.f?.type === 'hole' },
         { icon: 'asmCut', label: 'Assembly Cut', action: () => this.startAsmFeature('cut'), active: this.holeTool?.f?.type === 'cut' },
@@ -3640,19 +3660,19 @@ export class AssemblyEditor {
         { icon: 'float', label: 'Float', action: () => selC && this.setFixed(selC.id, false), disabled: !selC || !selC.fixed },
         { icon: selC && this.eff(selC).hidden ? 'show' : 'hide', label: selC && this.eff(selC).hidden ? 'Show Component' : 'Hide Component', action: () => selC && this.setHidden(selC.id, !this.eff(selC).hidden), disabled: !selC },
         { icon: 'suppress', label: selC && this.eff(selC).suppressed ? 'Unsuppress' : 'Suppress', action: () => selC && this.setSuppressed(selC.id, !this.eff(selC).suppressed), disabled: !selC },
-        { icon: 'part', label: 'Open Part', action: () => selC && this.openPart(selC.id), disabled: !selC },
-        { icon: 'part', label: 'Edit in Context', action: () => selC && this.editInContext(selC.id), disabled: !selC },
+        { icon: 'openPart', label: 'Open Part', action: () => selC && this.openPart(selC.id), disabled: !selC },
+        { icon: 'editContext', label: 'Edit in Context', action: () => selC && this.editInContext(selC.id), disabled: !selC },
         'sep',
         { icon: 'explode', label: 'Exploded View', action: () => this.startExplode(), active: !!this.explodeTool },
-        { icon: 'explode', label: 'Positions', action: () => this.positionsDialog() },
-        { icon: 'explode', label: this.doc.exploded ? 'Collapse' : 'Explode', action: () => (this.doc.exploded ? this.setExploded(null, true) : this.doc.explodes.length && this.setExploded(this.doc.explodes[this.doc.explodes.length - 1].id, true)), disabled: !this.doc.explodes.length },
+        { icon: 'positions', label: 'Positions', action: () => this.positionsDialog() },
+        { icon: 'explodeShow', label: this.doc.exploded ? 'Collapse' : 'Explode', action: () => (this.doc.exploded ? this.setExploded(null, true) : this.doc.explodes.length && this.setExploded(this.doc.explodes[this.doc.explodes.length - 1].id, true)), disabled: !this.doc.explodes.length },
         { icon: 'motion', label: 'Motion Study', action: () => this.startMotion(), active: !!this.motionTool },
         'sep',
         { icon: 'bom', label: 'Bill of Materials', action: () => this.showBOM() },
-        { icon: 'bom', label: 'Number Parts', action: () => this.numberPartsDialog() },
+        { icon: 'numberParts', label: 'Number Parts', action: () => this.numberPartsDialog() },
         { icon: 'interference', label: 'Interference Check', action: () => this.checkInterference() },
         { icon: 'measure', label: 'Measure', action: () => (this.measuring() ? this.endMeasure() : this.startMeasure()), active: this.measuring() },
-        { icon: 'measure', label: 'Tolerance Stack-Up', action: () => this.app.ui.showStackUp(this.doc, () => this.commit('Tolerance stack-up')) },
+        { icon: 'tolStack', label: 'Tolerance Stack-Up', action: () => this.app.ui.showStackUp(this.doc, () => this.commit('Tolerance stack-up')) },
         { icon: 'section', label: 'Section View', action: () => this.toggleSection(), active: !!this.vp.section },
         { icon: 'collide', label: 'Collision Detection', action: () => this.setCollideMode(this.collideMode === 'off' ? 'stop' : 'off'), active: this.collideMode !== 'off' },
         { icon: 'speed', label: 'Speed Mode', action: () => this.setSpeedMode(!this.doc.speedMode), active: !!this.doc.speedMode },

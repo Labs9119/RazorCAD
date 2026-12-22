@@ -7,7 +7,7 @@ import { editCustomProps } from './custprops.js';
 import { compareWith } from './compare.js';
 import { setThemePref, themePref, isDark } from './theme.js';
 import { t as tr, LANGUAGES, language, setLanguage } from './i18n.js';
-import { iconFor, MATERIALS, planeName, findFeature, TYPE_INFO, bodySettings, ensureBodySettings, materialById, memberMaterial, rollbackIndex, referencesOf, dependentsOf, absorbedSketches, moveProblem, bodyOwner, folderOfBody, sketchesUsedBy } from './model.js';
+import { iconFor, MATERIALS, planeName, findFeature, TYPE_INFO, bodySettings, ensureBodySettings, materialById, memberMaterial, rollbackIndex, referencesOf, dependentsOf, absorbedSketches, moveProblem, bodyOwner, folderOfBody, sketchesUsedBy, createFeature, newDoc } from './model.js';
 import { STD_PLANES } from './geometry.js';
 import { evaluate, evalEquations, fmt, isNumeric, isValidName, normalizeValue } from './expr.js';
 import { SKETCH_TOOLS } from './sketcher.js';
@@ -727,14 +727,20 @@ const PM_SCHEMAS = {
   ],
   smFlange: [
     { title: 'Flange Edges', fields: [{ key: 'edges', type: 'edges' }, { key: 'fHint', type: 'hint', text: 'Click straight edges on the top or bottom face of the sheet. The flange rises on the side of the face the edge belongs to (Flip direction to reverse).' }] },
-    {
-      title: 'Flange Length', fields: [
+    { title: 'Flange', fields: [
         { key: 'length', type: 'expr', label: 'Length', unit: 'mm' },
+        { key: 'angle', type: 'expr', label: 'Angle', unit: '°' },
+        { key: 'position', type: 'select', label: 'Position', options: [['inside', 'Material inside (outer face on the edge)'], ['outside', 'Material outside (inner face on the edge)'], ['bend', 'Bend outside (the bend starts at the edge)']] },
+        { key: 'flip', type: 'check', label: 'Flip direction' },
+        { key: 'sameSide', type: 'check', label: 'Every flange the same way as the first edge’s', show: (f) => (f.edges?.length || 0) > 1 },
+    ] },
+    // (more: under More Options, shut until it is asked for)
+    { title: 'Length and Offset', more: true, fields: [
         { key: 'lengthRef', type: 'select', label: 'Measured to', options: [['outer', 'Outer virtual sharp'], ['inner', 'Inner virtual sharp'], ['tangent', 'Tangent (end of the bend)']] },
-      ],
-    },
+        { key: 'offset', type: 'expr', label: 'Offset (moves the flange outward)', unit: 'mm' },
+    ] },
     {
-      title: 'Flange Width', fields: [
+      title: 'Flange Width', more: true, fields: [
         { key: 'widthType', type: 'select', label: 'Along the edge', default: 'full', options: [['full', 'The whole edge'], ['offsets', 'Offsets from its ends'], ['centered', 'A width in its middle']] },
         { key: 'startOffset', type: 'expr', label: 'From the start', unit: 'mm', default: 0, show: (f) => f.widthType === 'offsets' },
         { key: 'endOffset', type: 'expr', label: 'From the end', unit: 'mm', default: 0, show: (f) => f.widthType === 'offsets' },
@@ -744,22 +750,13 @@ const PM_SCHEMAS = {
       ],
     },
     {
-      title: 'Angle and Position', fields: [
-        { key: 'angle', type: 'expr', label: 'Angle', unit: '°' },
-        { key: 'position', type: 'select', label: 'Position', options: [['inside', 'Material inside (outer face on the edge)'], ['outside', 'Material outside (inner face on the edge)'], ['bend', 'Bend outside (the bend starts at the edge)']] },
-        { key: 'offset', type: 'expr', label: 'Offset (moves the flange outward)', unit: 'mm' },
-        { key: 'flip', type: 'check', label: 'Flip direction' },
-        { key: 'sameSide', type: 'check', label: 'Every flange the same way as the first edge’s', show: (f) => (f.edges?.length || 0) > 1 },
-      ],
-    },
-    {
-      title: 'Bend', fields: [
+      title: 'Bend', more: true, fields: [
         { key: 'useDefaultRadius', type: 'check', default: true, label: 'Use the part\'s bend radius' },
         { key: 'radius', type: 'expr', label: 'Bend radius (inside)', unit: 'mm', show: (f) => f.useDefaultRadius === false },
       ],
     },
     {
-      title: 'Corners', fields: [
+      title: 'Corners', more: true, fields: [
         { key: 'corner', type: 'select', label: 'Where the flanges meet', options: [['square', 'Corner to corner (square ends)'], ['butt', 'Mitred (meet on the diagonal)'], ['closed', 'Overlap (one covers the other\'s end)'], ['open', 'Open corner']] },
         { key: 'cornerGapUnit', type: 'select', label: 'Gap set as', default: 'mm', options: [['mm', 'A distance'], ['pct', 'A share of the thickness']], show: (f) => f.corner !== 'open' },
         { key: 'cornerGap', type: 'expr', label: 'Gap', unit: 'mm', show: (f) => f.corner !== 'open' && f.cornerGapUnit !== 'pct' },
@@ -775,7 +772,7 @@ const PM_SCHEMAS = {
       ],
     },
     {
-      title: 'Auto Relief', fields: [
+      title: 'Auto Relief', more: true, fields: [
         { key: 'reliefType', type: 'select', label: 'Type', options: [['rect', 'Rectangular'], ['obround', 'Obround'], ['v', 'V'], ['tear', 'Tear']] },
         { key: 'reliefRatio', type: 'expr', label: 'Width (× thickness)', unit: '', show: (f) => f.reliefType !== 'tear' },
         { key: 'rHint', type: 'hint', text: 'A relief is cut where a bend ends next to material that does not bend with it.' },
@@ -2200,6 +2197,7 @@ export class UI {
         'sep',
         { label: 'Save', icon: 'save', key: 'Ctrl+S', action: () => a.saveFile() },
         { label: 'Save As…', icon: 'save', key: 'Ctrl+Shift+S', action: () => a.saveFile(true) },
+        { label: 'Collect Files…', icon: 'save', action: () => a.collectFiles() },
         { label: 'Revisions…', icon: 'revTable', action: () => revisionsDialog(a, a.doc, () => a.commit()) },
         { label: 'Where Used…', icon: 'open', action: () => a.whereUsed() },
         'sep',
@@ -2301,10 +2299,10 @@ export class UI {
         { label: 'Measure…', icon: 'measure', action: () => a.startMeasure() },
         { label: 'Equations…', icon: 'equations', action: () => this.showEquations() },
         { label: 'Mass Properties…', icon: 'mass', action: () => this.showMassProps() },
-        { label: 'Tolerance Stack-Up…', icon: 'measure', action: () => this.showStackUp() },
-        { label: '3D Annotations…', icon: 'measure', action: () => a.manageAnnotations() },
+        { label: 'Tolerance Stack-Up…', icon: 'tolStack', action: () => this.showStackUp() },
+        { label: '3D Annotations…', icon: 'note3d', action: () => a.manageAnnotations() },
         { label: 'Render…', icon: 'camera', action: () => a.renderView() },
-        { label: 'Decals…', icon: 'sketchPicture', action: () => a.manageDecals() },
+        { label: 'Decals…', icon: 'decals', action: () => a.manageDecals() },
         { label: 'Section View…', icon: 'section', action: () => a.startSection() },
         { label: 'Edit Material…', icon: 'material', action: () => this.showMaterial() },
         { label: 'Fix References…', icon: 'fix', action: () => this.showFixReferences() },
@@ -2381,11 +2379,35 @@ export class UI {
     root.innerHTML = '';
     for (const it of items) {
       if (it === 'sep') { root.appendChild(el('div', { class: 'msep' })); continue; }
-      const row = el('div', { class: 'mi' + (it.disabled ? ' disabled' : '') },
-        `<span class="mi-icon">${icon(it.icon)}</span><span class="mi-label">${esc(tr(it.label))}</span>${it.key ? `<span class="mi-key">${it.key}</span>` : ''}`);
+      const row = el('div', { class: 'mi' + (it.disabled ? ' disabled' : ''), ...(it.title ? { title: tr(it.title) } : {}) },
+        `<span class="mi-icon">${icon(it.icon)}</span><span class="mi-label">${esc(tr(it.label))}</span>${it.key ? `<span class="mi-key">${it.key}</span>` : ''}${it.items ? '<span class="mi-key">▸</span>' : ''}`);
+      // (another menu open beside this one shuts when the mouse goes to another row)
+      row.addEventListener('mouseenter', () => { for (const m of root.querySelectorAll(':scope > .submenu')) if (m._row !== row) { m._row.setAttribute('aria-expanded', 'false'); m.remove(); } });
+      if (it.items) { this.subMenu(root, row, it.items, close); root.appendChild(row); continue; }
+      // (later: a promise of what the row is to say, once it is known; null: it does not apply)
+      it.later?.then((x) => { if (x) { row.querySelector('.mi-label').textContent = tr(x.label); row.classList.remove('disabled'); } else row.classList.add('disabled'); });
       row.addEventListener('click', () => { close(); this.app.macros?.note(it.label); it.action(); });
       root.appendChild(row);
     }
+  }
+
+  // A menu row with a menu of its own (items), opened beside it by pointing at it or clicking it
+  subMenu(root, row, items, close) {
+    row.setAttribute('aria-haspopup', 'true');
+    row.setAttribute('aria-expanded', 'false');
+    const open = () => {
+      if ([...root.querySelectorAll(':scope > .submenu')].some((m) => m._row === row)) return;
+      const m = el('div', { class: 'submenu' });
+      m._row = row;
+      this.fillMenu(m, items, close);
+      root.appendChild(m);
+      row.setAttribute('aria-expanded', 'true');
+      const r = row.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+      m.style.left = (r.right + w > innerWidth - 4 ? Math.max(4, r.left - w + 2) : r.right - 2) + 'px';
+      m.style.top = Math.max(4, Math.min(r.top - 5, innerHeight - h - 4)) + 'px';
+    };
+    row.addEventListener('mouseenter', open);
+    row.addEventListener('click', open);
   }
 
   showContext(x, y, items) {
@@ -2452,7 +2474,7 @@ export class UI {
         { icon: 'mirror', label: 'Mirror', action: () => a.startFeature('mirror') },
         { icon: 'spattern', label: 'Sketch Driven Pattern', action: () => a.startFeature('spattern') },
         { icon: 'curvePattern', label: 'Curve Driven Pattern', action: () => a.startFeature('curvePattern') },
-        { icon: 'spattern', label: 'Table Driven Pattern', action: () => a.startFeature('tablePattern') },
+        { icon: 'tablePattern', label: 'Table Driven Pattern', action: () => a.startFeature('tablePattern') },
         { icon: 'fillPattern', label: 'Fill Pattern', action: () => a.startFeature('fillPattern') },
         'sep',
         { icon: 'fillet', label: 'Fillet', action: () => a.startFeature('fillet') },
@@ -2461,13 +2483,13 @@ export class UI {
         { icon: 'draft', label: 'Draft', action: () => a.startFeature('draft') },
         { icon: 'rib', label: 'Rib', action: () => a.startFeature('rib') },
         { icon: 'dome', label: 'Dome', action: () => a.startFeature('dome') },
-        { icon: 'hole', label: 'Mounting Boss', action: () => a.startFeature('boss') },
-        { icon: 'rib', label: 'Snap Hook', action: () => a.startFeature('snapHook') },
-        { icon: 'shell', label: 'Lip / Groove', action: () => a.startFeature('lipGroove') },
-        { icon: 'fillPattern', label: 'Vent', action: () => a.startFeature('vent') },
-        { icon: 'split', label: 'Core and Cavity', action: () => a.startFeature('mold') },
-        { icon: 'split', label: 'Side Core', action: () => a.startFeature('moldSide') },
-        { icon: 'sweep', label: 'Sprue and Runners', action: () => a.startFeature('moldRunner') },
+        { icon: 'boss', label: 'Mounting Boss', action: () => a.startFeature('boss') },
+        { icon: 'snapHook', label: 'Snap Hook', action: () => a.startFeature('snapHook') },
+        { icon: 'lipGroove', label: 'Lip / Groove', action: () => a.startFeature('lipGroove') },
+        { icon: 'vent', label: 'Vent', action: () => a.startFeature('vent') },
+        { icon: 'moldCore', label: 'Core and Cavity', action: () => a.startFeature('mold') },
+        { icon: 'moldSide', label: 'Side Core', action: () => a.startFeature('moldSide') },
+        { icon: 'moldRunner', label: 'Sprue and Runners', action: () => a.startFeature('moldRunner') },
         { icon: 'moveFace', label: 'Move Face', action: () => a.startFeature('moveFace') },
         { icon: 'scale', label: 'Scale', action: () => a.startFeature('scale') },
         'sep',
@@ -2496,7 +2518,7 @@ export class UI {
         tool('select', 'select', 'Select'),
         tool('line', 'line', 'Line'),
         tool('centerline', 'centerline', 'Centerline'),
-        tool('midline', 'line', 'Midpoint Line'),
+        tool('midline', 'midLine', 'Midpoint Line'),
         tool('rect', 'rect', 'Corner Rectangle'),
         tool('crect', 'crect', 'Center Rectangle'),
         tool('circle', 'circle', 'Circle'),
@@ -2508,10 +2530,10 @@ export class UI {
         tool('cspline', 'cspline', 'Control-Point Spline'),
         tool('point', 'point', 'Point'),
         tool('slot', 'slot', 'Straight Slot'),
-        tool('cslot', 'slot', 'Center Point Slot'),
-        tool('oslot', 'slot', 'Overall Slot'),
-        tool('arcslot3', 'slot', '3 Point Arc Slot'),
-        tool('arcslot', 'slot', 'Center Point Arc Slot'),
+        tool('cslot', 'slotCenter', 'Center Point Slot'),
+        tool('oslot', 'slotOverall', 'Overall Slot'),
+        tool('arcslot3', 'slotArc3', '3 Point Arc Slot'),
+        tool('arcslot', 'slotArcC', 'Center Point Arc Slot'),
         tool('polygon', 'polygon', 'Polygon'),
         'sep',
         tool('trim', 'trim', 'Trim'),
@@ -2522,13 +2544,13 @@ export class UI {
         only2d({ icon: 'sketchMirror', label: 'Mirror', action: () => (sk ? a.sketcher.mirrorSelected() : a.startSketch()) }),
         only2d({ icon: 'dxfImport', label: 'Import DXF', action: () => (sk ? a.sketcher.importDXF() : a.startSketch()) }),
         only2d({ icon: 'sketchPicture', label: 'Sketch Picture', action: () => (sk ? a.sketcher.sketchPicture() : a.startSketch()) }),
-        only2d({ icon: 'spline', label: 'Equation Curve', action: () => (sk ? a.sketcher.equationCurve() : a.startSketch()) }),
+        only2d({ icon: 'eqCurve', label: 'Equation Curve', action: () => (sk ? a.sketcher.equationCurve() : a.startSketch()) }),
         only2d({ icon: 'skLinPattern', label: 'Linear Sketch Pattern', action: () => (sk ? a.sketcher.linearPatternSel() : a.startSketch()) }),
         only2d({ icon: 'skCirPattern', label: 'Circular Sketch Pattern', action: () => (sk ? a.sketcher.circularPatternSel() : a.startSketch()) }),
         only2d({ icon: 'skBlock', label: 'Make Block', action: () => (sk ? a.sketcher.makeBlock() : a.startSketch()) }),
         timberSection,
         only2d({ id: 'tool-block', icon: 'skInsertBlock', label: 'Insert Block', action: () => (sk ? a.sketcher.insertBlock() : a.startSketch()), active: sk && a.sketcher.tool === 'block' }),
-        only2d({ icon: 'skBlock', label: 'Explode Block', action: () => (sk ? a.sketcher.explodeBlocks() : a.startSketch()) }),
+        only2d({ icon: 'skExplode', label: 'Explode Block', action: () => (sk ? a.sketcher.explodeBlocks() : a.startSketch()) }),
         tool('text', 'text', 'Text'),
         only2d({ icon: 'gear', label: 'Gears', action: () => a.startGears() }),
         only2d({ icon: 'airfoil', label: 'Airfoil', action: () => a.startAirfoil() }),
@@ -2565,10 +2587,10 @@ export class UI {
         { icon: 'thicken', label: 'Thicken', action: () => a.startFeature('thicken') },
         { icon: 'deleteFace', label: 'Delete Face', action: () => a.startFeature('deleteFace') },
         { icon: 'fillet', label: 'Delete / Resize Fillet', action: () => a.startFeature('editFillet') },
-        { icon: 'deleteFace', label: 'Defeature', action: () => a.startFeature('defeature') },
+        { icon: 'defeature', label: 'Defeature', action: () => a.startFeature('defeature') },
         { icon: 'replaceFace', label: 'Replace Face', action: () => a.startFeature('replaceFace') },
-        { icon: 'surfFill', label: 'Freeform', action: () => a.startFeature('freeform') },
-        { icon: 'surfPlanar', label: 'Fit Surface to Points', action: () => a.startFeature('fitSurface') },
+        { icon: 'freeform', label: 'Freeform', action: () => a.startFeature('freeform') },
+        { icon: 'fitSurface', label: 'Fit Surface to Points', action: () => a.startFeature('fitSurface') },
         { icon: 'meshRepair', label: 'Repair Mesh', action: () => a.startFeature('meshRepair') },
         { icon: 'flattenSurf', label: 'Flatten Surface', action: () => a.startFeature('flattenSurf') },
         'sep',
@@ -2581,11 +2603,11 @@ export class UI {
         sk ? { icon: 'exitSketch', label: 'Exit Sketch', action: () => a.exitSketch(true) } : { icon: 'sketch', label: 'Sketch', action: () => a.startSketch() },
         { icon: 'sketch3d', label: '3D Sketch', action: () => a.startFeature('sketch3d') },
         { icon: 'structMember', label: 'Structural Member', action: () => a.startFeature('structMember') },
-        { icon: 'sweep', label: 'Pipe Route', action: () => a.startFeature('pipeRoute') },
-        { icon: 'sweep', label: 'Cable', action: () => a.startFeature('cable') },
-        { icon: 'sweep', label: 'Duct Fitting', action: () => a.startFeature('ductFitting') },
-        { icon: 'cutList', label: 'Spool Drawing', action: () => a.spoolDrawing() },
-        { icon: 'cutList', label: 'Harness Formboard', action: () => a.harnessFormboard() },
+        { icon: 'pipe', label: 'Pipe Route', action: () => a.startFeature('pipeRoute') },
+        { icon: 'cable', label: 'Cable', action: () => a.startFeature('cable') },
+        { icon: 'duct', label: 'Duct Fitting', action: () => a.startFeature('ductFitting') },
+        { icon: 'spool', label: 'Spool Drawing', action: () => a.spoolDrawing() },
+        { icon: 'harness', label: 'Harness Formboard', action: () => a.harnessFormboard() },
         { icon: 'weldTrim', label: 'Trim/Extend', action: () => a.startFeature('weldTrim') },
         { icon: 'endCap', label: 'End Cap', action: () => a.startFeature('endCap') },
         { icon: 'weldGusset', label: 'Gusset', action: () => a.startFeature('weldGusset') },
@@ -2596,7 +2618,7 @@ export class UI {
       timber: [
         sk ? { icon: 'exitSketch', label: 'Exit Sketch', action: () => a.exitSketch(true) } : { icon: 'sketch', label: 'Sketch', action: () => a.startSketch() },
         { icon: 'sketch3d', label: '3D Sketch', action: () => a.startFeature('sketch3d') },
-        { icon: 'skTimber', label: 'Timber Member', action: () => a.startFeature('structMember', null, { timber: true }) },
+        { icon: 'timberMember', label: 'Timber Member', action: () => a.startFeature('structMember', null, { timber: true }) },
         timberSection,
         { icon: 'extrude', label: 'Extrude', action: () => a.startFeature('extrude', 'add') },
         { icon: 'hole', label: 'Hole', action: () => a.startFeature('hole') },
@@ -2635,12 +2657,12 @@ export class UI {
         { icon: 'smRip', label: 'Rip', action: () => a.startFeature('smRip') },
         { icon: 'smConvert', label: 'Convert to Sheet Metal', action: () => a.startFeature('smConvert') },
         { icon: 'sheetCheck', label: 'Sheet Metal Check', action: () => this.showSheetCheck() },
-        { icon: 'mass', label: 'Sheet Metal Cost', action: () => this.showSheetCost() },
-        { icon: 'measure', label: 'Blank Size (drawn part)', action: () => this.showBlankSize() },
+        { icon: 'sheetCost', label: 'Sheet Metal Cost', action: () => this.showSheetCost() },
+        { icon: 'blankSize', label: 'Blank Size (drawn part)', action: () => this.showBlankSize() },
         'sep',
         { icon: 'dxf', label: 'Export DXF (flat pattern)', action: () => a.exportSheetDXF() },
         { icon: 'dxfAll', label: 'Export All DXF', action: () => a.exportSheetDXF(null, true) },
-        { icon: 'dxfAll', label: 'Nest Flat Patterns', action: () => a.nestFlatPatterns() },
+        { icon: 'nest', label: 'Nest Flat Patterns', action: () => a.nestFlatPatterns() },
         { icon: 'gear', label: 'DXF Settings', action: () => this.showDxfSettings() },
       ],
       claude: [
@@ -2656,22 +2678,22 @@ export class UI {
         { icon: 'eye', label: 'Show Bed', action: () => a.togglePrintBed(), active: !!a.printBedOn },
         { icon: 'views', label: 'Auto-Orient', action: () => a.autoOrient() },
         'sep',
-        { icon: 'hole', label: 'Nut Pocket', action: () => a.startFeature('nutPocket') },
-        { icon: 'hole', label: 'Insert Hole', action: () => a.startFeature('insertHole') },
-        { icon: 'hole', label: 'Screw Hole for Plastic', action: () => a.startFeature('plasticScrewHole') },
+        { icon: 'nutPocket', label: 'Nut Pocket', action: () => a.startFeature('nutPocket') },
+        { icon: 'insertHole', label: 'Insert Hole', action: () => a.startFeature('insertHole') },
+        { icon: 'screwHole', label: 'Screw Hole for Plastic', action: () => a.startFeature('plasticScrewHole') },
         'sep',
-        { icon: 'hole', label: 'Printable Hole', action: () => a.startFeature('printableHole') },
+        { icon: 'printHole', label: 'Printable Hole', action: () => a.startFeature('printableHole') },
         { icon: 'rib', label: 'Bridging Layer', action: () => a.startFeature('bridgingLayer') },
         { icon: 'chamfer', label: 'First-Layer Chamfer', action: () => a.startFeature('bedChamfer') },
-        { icon: 'chamfer', label: 'Printable Overhangs', action: () => a.startFeature('printableOverhangs') },
+        { icon: 'printOverhang', label: 'Printable Overhangs', action: () => a.startFeature('printableOverhangs') },
         'sep',
         { icon: 'offset', label: 'Fit Clearance', action: () => a.startFeature('fitClearance') },
         { icon: 'axis', label: 'Print-in-Place Hinge', action: () => a.startFeature('printHinge') },
         { icon: 'split', label: 'Split for Printing', action: () => a.startFeature('printSplit') },
         'sep',
-        { icon: 'measure', label: 'Check Printability', action: () => a.checkPrintability() },
+        { icon: 'printCheck', label: 'Check Printability', action: () => a.checkPrintability() },
         { icon: 'draftAnalysis', label: 'Overhang Map', action: () => a.overhangMap(), active: a.analysis?.kind === 'overhang' },
-        { icon: 'measure', label: 'Thickness Map', action: () => a.printThicknessMap(), active: a.analysis?.kind === 'thickness' },
+        { icon: 'thickness', label: 'Thickness Map', action: () => a.printThicknessMap(), active: a.analysis?.kind === 'thickness' },
         'sep',
         { icon: 'threemf', label: 'Export for Printing', action: () => a.exportForPrinting('3mf') },
         { icon: 'stl', label: 'Export STL for Printing', action: () => a.exportForPrinting('stl') },
@@ -2691,32 +2713,32 @@ export class UI {
         { icon: 'material', label: 'Edit Material', action: () => this.showMaterial() },
         'sep',
         { icon: 'sketchPicture', label: 'Decal', action: () => a.addDecal() },
-        { icon: 'sketchPicture', label: 'Decals', action: () => a.manageDecals() },
+        { icon: 'decals', label: 'Decals', action: () => a.manageDecals() },
         'sep',
-        { icon: 'obj', label: 'Export glTF', action: () => a.exportFile('glb') },
+        { icon: 'gltf', label: 'Export glTF', action: () => a.exportFile('glb') },
       ],
       evaluate: [
         { icon: 'measure', label: 'Measure', action: () => a.startMeasure(), active: a.pm?.kind === 'measure' },
         { icon: 'mass', label: 'Mass Properties', action: () => this.showMassProps() },
-        { icon: 'measure', label: 'Tolerance Stack-Up', action: () => this.showStackUp() },
-        { icon: 'measure', label: '3D Annotation', action: () => a.startAnnotation(), active: a.pm?.kind === 'annotate' },
+        { icon: 'tolStack', label: 'Tolerance Stack-Up', action: () => this.showStackUp() },
+        { icon: 'note3d', label: '3D Annotation', action: () => a.startAnnotation(), active: a.pm?.kind === 'annotate' },
         { icon: 'section', label: 'Section View', action: () => a.startSection(), active: !!a.viewport.section },
         { icon: 'equations', label: 'Equations', action: () => this.showEquations() },
         { icon: 'material', label: 'Edit Material', action: () => this.showMaterial() },
         'sep',
         { icon: 'interference', label: 'Interference Check', action: () => a.checkInterference() },
         { icon: 'zebra', label: 'Zebra Stripes', action: () => a.setAnalysis({ kind: 'zebra', density: 10 }), active: a.analysis?.kind === 'zebra' },
-        { icon: 'measure', label: 'DFM Check', action: () => a.dfmCheck() },
+        { icon: 'dfm', label: 'DFM Check', action: () => a.dfmCheck() },
         { icon: 'curvature', label: 'Curvature', action: () => a.setAnalysis({ kind: 'curvature' }), active: a.analysis?.kind === 'curvature' },
         { icon: 'draftAnalysis', label: 'Draft Analysis', action: () => (a.analysis?.kind === 'draft' ? a.setAnalysis(null) : this.showDraftAnalysis()), active: a.analysis?.kind === 'draft' },
-        { icon: 'measure', label: 'Thickness Analysis', action: () => (a.analysis?.kind === 'thickness' ? a.setAnalysis(null) : this.showThicknessAnalysis()), active: a.analysis?.kind === 'thickness' },
-        { icon: 'draftAnalysis', label: 'Undercut Check', action: () => (a.analysis?.kind === 'undercut' ? a.setAnalysis(null) : this.showDraftAnalysis('undercut')), active: a.analysis?.kind === 'undercut' },
+        { icon: 'thickness', label: 'Thickness Analysis', action: () => (a.analysis?.kind === 'thickness' ? a.setAnalysis(null) : this.showThicknessAnalysis()), active: a.analysis?.kind === 'thickness' },
+        { icon: 'undercut', label: 'Undercut Check', action: () => (a.analysis?.kind === 'undercut' ? a.setAnalysis(null) : this.showDraftAnalysis('undercut')), active: a.analysis?.kind === 'undercut' },
         { icon: 'configs', label: 'Configurations', action: () => this.showConfigurations() },
         'sep',
         { icon: 'step', label: 'Export STEP', action: () => a.exportFile('step') },
         { icon: 'stl', label: 'Export STL', action: () => a.exportFile('stl') },
         { icon: 'obj', label: 'Export OBJ', action: () => a.exportFile('obj') },
-        { icon: 'obj', label: 'Export glTF', action: () => a.exportFile('glb') },
+        { icon: 'gltf', label: 'Export glTF', action: () => a.exportFile('glb') },
         { icon: 'threemf', label: 'Export 3MF', action: () => a.exportFile('3mf') },
         { icon: 'dxf', label: a.flatView ? 'Export DXF (flat pattern)' : 'Export Face as DXF', action: () => a.exportFaceDXF(), disabled: !a.flatView && !(a.selection?.kind === 'face' && a.selection.face.planar) },
         { icon: 'import', label: 'Import STEP / STL / OBJ / 3MF', action: () => a.importFile() },
@@ -3824,7 +3846,7 @@ export class UI {
         for (const l of f.links) {
           const st = a.b2p.statusOf(l.id), lost = st?.state === 'gone' || st?.state === 'missing';
           node({ icon: 'part', label: l.name + (st ? ` (${st.text})` : ''), depth: depth + 1, title: l.path, onDbl: () => a.b2p.openPart(l),
-            menu: () => [{ label: 'Open Part', icon: 'part', action: () => a.b2p.openPart(l) }, ...(lost ? [{ label: 'Relink…', icon: 'part', action: () => a.b2p.relink(l) }] : []), { label: 'Remove Link (keeps the part file)', icon: 'trash', action: () => a.b2p.removeLink(l) }] });
+            menu: () => [{ label: 'Open Part', icon: 'openPart', action: () => a.b2p.openPart(l) }, ...(lost ? [{ label: 'Relink…', icon: 'part', action: () => a.b2p.relink(l) }] : []), { label: 'Remove Link (keeps the part file)', icon: 'trash', action: () => a.b2p.removeLink(l) }] });
         }
         for (const p of pubs) node({ icon: iconFor(p), label: `Published: ${p.name}`, depth: depth + 1, menu: () => [{ label: 'Stop Publishing', icon: 'trash', action: () => a.b2p.togglePublish(p.id) }] });
       }
@@ -4799,6 +4821,34 @@ export class UI {
     return b;
   }
 
+  // More Options: a button that shows and hides the groups a feature seldom needs (more: true in its panel), shut
+  // until it is opened, then as it was left (each kind of feature its own, kept in the settings). While it is shut it
+  // names the groups under it that are not at their standard settings, so nothing set there goes unseen.
+  pmMore(root, f, schema) {
+    const std = createFeature(newDoc(), f.type, {}), a = this.app;
+    const changed = schema.filter((g) => g.more && g.fields.some((fd) => {
+      const d = std[fd.key] ?? fd.default;
+      return fd.key && (!fd.show || fd.show(f, a)) && f[fd.key] !== undefined && f[fd.key] !== null && String(f[fd.key]) !== String(d ?? (fd.type === 'check' ? false : ''));
+    })).map((g) => tr(g.title));
+    const btn = el('button', { type: 'button', class: 'pm-more', 'data-more-options': f.type });
+    const box = el('div', { class: 'pm-more-groups' });
+    const show = () => {
+      const open = !!this.prefs?.moreOptions?.[f.type];
+      box.hidden = !open;
+      btn.setAttribute('aria-expanded', String(open));
+      btn.innerHTML = `<span class="caret">${open ? '▼' : '▶'}</span><span>${esc(tr('More Options'))}</span>${!open && changed.length ? `<span class="pm-more-set">${esc(tr('Changed:'))} ${esc(changed.join(', '))}</span>` : ''}`;
+    };
+    btn.onclick = () => {
+      const p = (this.prefs ||= {});
+      p.moreOptions = { ...(p.moreOptions || {}), [f.type]: !p.moreOptions?.[f.type] };
+      this.savePrefs();
+      show();
+    };
+    show();
+    root.append(btn, box);
+    return box;
+  }
+
   // A new feature in an inch document: its default lengths (the panel's mm fields) to the nearest 1/8 inch.
   inchDefaults(f) {
     for (const g of PM_SCHEMAS[f.type] || []) for (const fd of g.fields || []) {
@@ -5007,11 +5057,13 @@ export class UI {
     const idx = doc.features.indexOf(f);
     const before = doc.features.slice(0, idx < 0 ? doc.features.length : idx);
     const schema = PM_SCHEMAS[f.type] || [];
+    let more = null; // (where the groups under More Options go)
     for (const grp of schema) {
       if (grp.show && !grp.show(f)) continue;
       const visible = grp.fields.filter((fd) => !fd.show || fd.show(f, a));
       if (!visible.length) continue;
-      const body = this.pmGroup(root, grp.title, f.type + ':' + grp.title);
+      if (grp.more) more ||= this.pmMore(root, f, schema);
+      const body = this.pmGroup(grp.more ? more : root, grp.title, f.type + ':' + grp.title);
       for (const fd0 of visible) {
         // labels, hints and options may depend on the feature
         const fd = { ...fd0 };

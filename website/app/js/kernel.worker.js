@@ -3040,6 +3040,13 @@ async function rebuild(doc, previewId = null, opts = {}) {
           try {
             const r = SM.cutSheet(s.sheet, tool);
             if (!r.hit) { next.push(s); continue; }
+            // (cut right through: a sheet metal body for each piece, the biggest keeping the body's id, as for any body)
+            const pieces = SM.splitSheet(r.sheet);
+            if (pieces.length > 1) {
+              const made = pieces.map((sh) => SM.toSolid(sh));
+              pieces.forEach((sh, k) => next.push(Object.assign(bodyRec(k ? newId(`${s.id}~${k + 1}`) : s.id, made[k], fid), { sheet: sh })));
+              continue;
+            }
             // (Kernel Lab: folded later when the next feature can do without the folded body)
             const wait = labSheetCanWait(labNext);
             const rec = wait ? bodyRec(s.id, s.shape, fid) : bodyRec(s.id, SM.toSolid(r.sheet), fid);
@@ -4384,11 +4391,18 @@ async function rebuild(doc, previewId = null, opts = {}) {
     return rec.sheet;
   };
   // replace a sheet metal body by the one folded from a new pattern
-  const setSheet = (rec, sheet) => {
+  const setSheet = (rec, whole) => {
+    // (cut into pieces while it was unbent: a body for each, folded now)
+    const [sheet, ...more] = SM.splitSheet(whole);
     const shape = SM.toSolid(sheet);
     const before = rec.shape;
     const recs = replaceSolid(rec, shape, cur.id);
     for (const r of recs) r.sheet = sheet;
+    if (more.length) {
+      const extra = more.map((sh, k) => Object.assign(bodyRec(newId(`${rec.id}~${recs.length + k + 1}`), SM.toSolid(sh), cur.id), { sheet: sh }));
+      solids.splice(solids.indexOf(recs[recs.length - 1]) + 1, 0, ...extra);
+      body = compoundOf(solids);
+    }
     applied.push({ op: 'add', tool: shape, view: () => shape.cut(before) });
     return recs[0];
   };
@@ -5706,6 +5720,20 @@ async function rebuild(doc, previewId = null, opts = {}) {
           // blend only the body that has the edges: much faster than blending every body together
           const rec = owners.size === 1 ? solids.find((s) => s.shape === [...owners][0]) || null : null;
           const input = rec ? rec.shape : body;
+          // a sheet metal body's corners through its thickness: made in the flat pattern, and the part folded again. Any
+          // other blend is made on the folded body, which the flat pattern can't follow: the feature says so
+          if (rec?.sheet && !rec.sheet.stale) {
+            const plain = f.type === 'fillet' ? f.continuity !== 'G2' && !(ev(f.setback ?? 0) > 0) : !['angleDist', 'twoDist'].includes(f.chamferType);
+            let made = { why: 'only plain fillets and equal chamfers can be' };
+            if (plain) try { made = SM.blendCorners(rec.sheet, edgeShapes.map((e, i) => ({ a: vec(e.startPoint), b: vec(e.endPoint), size: sizes[i] })), f.type); } catch (e) { if (isFatal(e)) throw e; made = { why: e.message }; }
+            if (made.region) {
+              setSheet(rec, made);
+              blendChain = null;
+              if (missing) throw new Error(`${missing} selected edge${missing > 1 ? 's' : ''} could not be found and ${missing > 1 ? 'were' : 'was'} skipped`);
+              break;
+            }
+            res.notes[f.id] = `⚠ Not in the flat pattern of ${doc.bodies?.[rec.id]?.name || rec.name || 'the sheet metal body'}: ${made.why}`;
+          }
           const applyBlend = (shape, whole = false) => {
             if (rec && !whole) { const recs = replaceSolid(rec, shape, f.id); blendPair = { before: rec.shape, after: compoundOf(recs) }; }
             else remapSolids(shape, pts);

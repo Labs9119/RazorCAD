@@ -1063,3 +1063,9 @@ United States
 Part material
 The wide side stands upright (in a sketch on an upright plane, it lies in that plane). Rotate Profile by 90° turns it, for wall studs for example.
 Timber Works
+More Options
+Changed:
+Material and Appearance
+Length and Offset
+Flange
+Set as Front
